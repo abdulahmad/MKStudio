@@ -1,4 +1,49 @@
-# img-viewer
+# MKStudio
+
+A browser viewer for Midway's TMS34010-era art and build files, aimed at the Mortal Kombat arcade games. Open a source folder and browse its image libraries, animations, backgrounds and load lists. Everything runs in your browser; no file is uploaded.
+
+MKStudio is a fork of [tinktinp/img-viewer](https://github.com/tinktinp/img-viewer) (ISC licence), which does the hard work of reading IMG libraries, arcade ROM sets, DCS sound and the MKT ports. Its screens are all still here under **Classic viewer**. The MKStudio screen's layout follows [NHL9X Studio](https://github.com/abdulahmad/NHL9XStudio).
+
+This repository holds code only. It contains no ROMs, art, sound or game source. Tests use small made-up files.
+
+## Run
+
+```
+pnpm install
+pnpm run iv:dev      # dev server
+pnpm run test        # parser tests
+```
+
+Then **Open folder…** and pick a folder of art and build files.
+
+## What it reads
+
+| Files | Shown as |
+| --- | --- |
+| `.IMG` image libraries | **Images** (pictures, palette, header fields) and **Anims** (sequences and scripts, played at a tick rate you can change) |
+| `.BDB` + `.BDD` backgrounds | **Backgrounds**: every block drawn with its palette, each module can be hidden, block flips can be turned off |
+| `.LOD` load lists | **Load files**: each library the list names, whether it is in the folder, and a check that every image it names exists |
+| `.IRW` raw image files, `.TBL` image header tables | parsed by the library (`packages/formats`); not yet on screen |
+
+## Shared parser library
+
+`packages/formats` (`@mkstudio/formats`) has no UI code, so the viewer and command-line tools share it:
+
+- `img/`: IMG libraries (moved here from img-viewer; the old import paths still work).
+- `lod.ts`: LOD load lists, with directive state per image group, load addresses and the `IHDR` header layout.
+- `irw.ts`: IRW files, records and checksums (and a writer).
+- `image-header.ts`: image headers from table text or bytes, laid out by `IHDR`, and the DMA control word.
+- `background.ts`: BDB and BDD files, and a renderer that draws a background to RGBA.
+- `folder.ts`: sorts a folder's files by kind, pairs backgrounds, and finds the files a LOD names from its DOS paths.
+
+## Credits
+
+- [tinktinp](https://github.com/tinktinp): img-viewer, on which this is built.
+- [abdulahmad](https://github.com/abdulahmad): MKStudio and NHL9X Studio.
+
+---
+
+# img-viewer (upstream README)
 
 This is a web based viewer for `IMG` files. `IMG` files were used in Midway games in the late 80s and 90s.
 

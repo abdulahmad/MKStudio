@@ -38,6 +38,8 @@ jobs:
           cache: "pnpm"
       - name: Install dependencies
         run: pnpm install
+      - run: pnpm run test
+        name: parser tests
       - run: pnpm run iv:build
         name: build project
 

@@ -3,7 +3,7 @@ import { pluginReact } from '@rsbuild/plugin-react';
 
 export default defineConfig({
     html: {
-        title: 'img viewer',
+        title: 'MKStudio',
     },
     plugins: [
         pluginReact({
@@ -16,7 +16,7 @@ export default defineConfig({
         distPath: {
             jsAsync: '.', // this is for the service worker
         },
-        assetPrefix: '/img-viewer/',
+        assetPrefix: '/MKStudio/',
         copy: [
             // {
             //     from: 'node_modules/@tinktinp/dcs-decoder/src/build/DCSDecoder.wasm.map',

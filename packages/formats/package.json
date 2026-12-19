@@ -1,0 +1,22 @@
+{
+    "name": "@mkstudio/formats",
+    "version": "0.1.0",
+    "description": "Parsers for Midway TMS34010-era art and build files: IMG libraries, LOD load lists, IRW raw image files, image header tables, BDB/BDD backgrounds.",
+    "license": "ISC",
+    "private": true,
+    "type": "module",
+    "exports": {
+        ".": "./src/index.ts",
+        "./img/*": "./src/img/*.ts",
+        "./*": "./src/*.ts"
+    },
+    "scripts": {
+        "test": "rstest run",
+        "check": "tsc --noEmit -p tsconfig.json"
+    },
+    "devDependencies": {
+        "@rstest/core": "^0.0.9",
+        "@types/node": "catalog:",
+        "typescript": "catalog:"
+    }
+}

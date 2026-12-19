@@ -6,7 +6,7 @@
   "type": "module",
   "main": "index.js",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1",
+    "test": "pnpm run --filter @mkstudio/formats test",
     "iv:build": "pnpm run --filter image-viewer build",
     "iv:check": "pnpm run --filter image-viewer check",
     "iv:dev": "pnpm run --filter image-viewer dev",

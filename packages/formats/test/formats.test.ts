@@ -1,0 +1,257 @@
+import { describe, expect, it } from '@rstest/core';
+import {
+    buildIrw,
+    decodeDmaControl,
+    decodeHeader,
+    encodeHeader,
+    indexFolder,
+    isIrw,
+    lodImagesByLibrary,
+    parseBdb,
+    parseBdd,
+    parseHeaderTable,
+    parseIhdr,
+    parseIrw,
+    parseLod,
+    readImgLibrary,
+    renderBackground,
+    rgb555ToRgba,
+} from '../src/index';
+import { BDB_TEXT, LOD_TEXT, makeBdd, makeImg, TABLE_TEXT } from './fixtures';
+
+describe('LOD', () => {
+    const lod = parseLod(LOD_TEXT);
+
+    it('reads libraries and their images', () => {
+        expect(lod.libraries.map((l) => l.key)).toEqual(['SHAPES', 'DOTS']);
+        expect(Object.fromEntries(lodImagesByLibrary(lod))).toEqual({
+            SHAPES: ['BOX01', 'BOX02', 'BOX03'],
+            DOTS: ['DOT1'],
+        });
+    });
+
+    it('tracks directive state per image group', () => {
+        expect(lod.images[0].state).toEqual({ PPP: '6' });
+        expect(lod.images[2].state).toEqual({ PPP: '6', Z: true });
+    });
+
+    it('reads the load address with a bank in place of the end', () => {
+        expect(lod.images[0].address).toMatchObject({
+            start: 0x2000000,
+            bank: 1,
+        });
+        expect(lod.images[0].address?.end).toBeUndefined();
+    });
+
+    it('keeps the header layout, backgrounds and comments', () => {
+        expect(lod.headerLayout).toBe(
+            'SIZX:W,SIZY:W,ANIX:W,ANIY:W,SAG:L,CTRL:W,PAL:L',
+        );
+        expect(lod.backgrounds).toEqual(['c:\\art\\set1\\field']);
+        expect(lod.items.filter((i) => i.kind === 'comment')).toHaveLength(2);
+        expect(lod.warnings).toEqual([]);
+    });
+});
+
+describe('image headers', () => {
+    const fields = parseIhdr();
+
+    it('round-trips a header through bytes', () => {
+        const values = {
+            SIZX: 31,
+            SIZY: 124,
+            ANIX: 26,
+            ANIY: -14,
+            SAG: 0xf52c4a,
+            CTRL: 0x6580,
+            PAL: 0x1234,
+        };
+        const bytes = encodeHeader(values, fields);
+        expect(bytes.length).toBe(18);
+        expect(decodeHeader(bytes, 0, fields)).toEqual(values);
+        const short = decodeHeader(bytes, 0, fields, false);
+        expect(short.PAL).toBeUndefined();
+    });
+
+    it('decodes the DMA control word', () => {
+        const c = decodeDmaControl(0x6580);
+        expect(c.bitsPerPixel).toBe(6);
+        expect(c.compressed).toBe(true);
+        expect(c.leadingMultiplier).toBe(2);
+        expect(c.trailingMultiplier).toBe(2);
+        expect(c.flipX).toBe(false);
+        expect(decodeDmaControl(0x0010).bitsPerPixel).toBe(8);
+        expect(decodeDmaControl(0x0010).flipX).toBe(true);
+    });
+
+    it('parses a table file', () => {
+        const t = parseHeaderTable(TABLE_TEXT);
+        expect(t.warnings).toEqual([]);
+        expect(t.headers.map((h) => h.label)).toEqual(['BOX01', 'BOX02']);
+        expect(t.headers[0].values).toEqual({
+            SIZX: 31,
+            SIZY: 124,
+            ANIX: 26,
+            ANIY: -14,
+            SAG: 0xf52c4a,
+            CTRL: 0x6580,
+        });
+        expect(t.headers[0].symbols).toEqual({ PAL: 'BOX_P' });
+        expect(t.headers[0].hasLast).toBe(true);
+        expect(t.headers[1].hasLast).toBe(false);
+    });
+});
+
+describe('IRW', () => {
+    const data1 = Uint8Array.of(1, 2, 3, 4, 5, 6);
+    const data2 = Uint8Array.of(0xff, 0xff);
+    const file = buildIrw('01/02/03', [
+        { startAddress: 0x2000000, data: data1 },
+        { startAddress: 0x2000030, data: data2, bank: 1 },
+    ]);
+
+    it('detects and parses records', () => {
+        expect(isIrw(file)).toBe(true);
+        const irw = parseIrw(file);
+        expect(irw.header.version).toBe('01/02/03');
+        expect(irw.header.checksumOk).toBe(true);
+        expect(irw.warnings).toEqual([]);
+        expect(irw.records).toHaveLength(2);
+        expect(irw.records[0].startAddress).toBe(0x2000000);
+        expect([...irw.records[0].data]).toEqual([...data1]);
+        expect(irw.records[1].bank).toBe(1);
+        for (const r of irw.records)
+            expect(r.computedChecksum).toBe(r.checksum);
+    });
+
+    it('reads an unfinished record (byte count 0) as the rest of the file', () => {
+        const unfinished = file.slice(0, 44 + 24 + data1.length);
+        new DataView(unfinished.buffer).setUint32(44 + 4, 0, true);
+        const irw = parseIrw(unfinished);
+        expect(irw.records).toHaveLength(1);
+        expect(irw.records[0].byteCount).toBe(data1.length);
+        expect(irw.warnings).toHaveLength(1);
+    });
+
+    it('warns on a truncated record', () => {
+        const irw = parseIrw(file.subarray(0, file.length - 1));
+        expect(irw.records).toHaveLength(1);
+        expect(irw.warnings.length).toBeGreaterThan(0);
+    });
+});
+
+describe('backgrounds', () => {
+    const bdb = parseBdb(BDB_TEXT);
+    const bdd = parseBdd(makeBdd());
+
+    it('parses the block file', () => {
+        expect(bdb.name).toBe('FIELD');
+        expect(bdb.modules.map((m) => m.name)).toEqual(['BACK', 'FRONT']);
+        expect(bdb.blocks[1]).toEqual({
+            flags: 0x4010,
+            x: 14,
+            y: 20,
+            image: 0,
+            palette: 1,
+        });
+        expect(bdb.blocks[2].image).toBe(0xa);
+        expect(bdb.warnings).toEqual([]);
+    });
+
+    it('parses the data file', () => {
+        expect(bdd.warnings).toEqual([]);
+        expect(bdd.images.map((i) => [i.id, i.width, i.height])).toEqual([
+            [0, 2, 2],
+            [0xa, 1, 1],
+        ]);
+        expect(bdd.palettes.map((p) => p.name)).toEqual(['RED_P', 'BLUE_P']);
+        expect(rgb555ToRgba(bdd.palettes[0].colors[1])).toEqual([
+            255, 0, 0, 255,
+        ]);
+    });
+
+    it('renders blocks with flips and transparency', () => {
+        const r = renderBackground(bdb, bdd);
+        expect([r.originX, r.originY, r.width, r.height]).toEqual([
+            10, 20, 6, 51,
+        ]);
+        const px = (x: number, y: number) => [
+            ...r.rgba.subarray(
+                (y * r.width + x) * 4,
+                (y * r.width + x) * 4 + 4,
+            ),
+        ];
+        expect(px(0, 0)).toEqual([255, 0, 0, 255]); // block 0, pixel 1 = red
+        expect(px(1, 0)).toEqual([0, 0, 0, 0]); // pixel 0 is transparent
+        expect(px(5, 0)).toEqual([0, 0, 255, 255]); // block 1 flipped: pixel 1 lands on the right
+        expect(px(0, 50)).toEqual([0, 0, 255, 255]);
+        const front = renderBackground(bdb, bdd, { modules: ['FRONT'] });
+        expect([front.width, front.height]).toEqual([1, 1]);
+        const noFlip = renderBackground(bdb, bdd, { applyFlips: false });
+        expect([...noFlip.rgba.subarray(4 * 4, 4 * 4 + 4)]).toEqual([
+            0, 0, 255, 255,
+        ]);
+    });
+});
+
+describe('IMG', () => {
+    it('reads a library', () => {
+        const lib = readImgLibrary(makeImg(), 'TEST.IMG');
+        expect(lib.images).toHaveLength(1);
+        const { imageHeader, imageData } = lib.images[0];
+        expect(imageHeader.name).toBe('SQUARE');
+        expect([
+            imageHeader.xSize,
+            imageHeader.ySize,
+            imageHeader.xOffset,
+            imageHeader.yOffset,
+        ]).toEqual([4, 2, 1, 2]);
+        expect(imageHeader.palette).toBe(0);
+        expect(imageData.getUint8(1)).toBe(1);
+        expect(lib.palettes).toHaveLength(1);
+        expect(lib.palettes[0].paletteHeader.name).toBe('GREY_P');
+        expect(lib.palettes[0].paletteHeader.numberOfColors).toBe(2);
+    });
+});
+
+describe('folder index', () => {
+    const idx = indexFolder([
+        'ART/SET1/SHAPES.IMG',
+        'ART/SET2/shapes.img',
+        'ART/SET2/DOTS.IMG',
+        'ART/SET1/FIELD.BDB',
+        'ART/SET1/FIELD.BDD',
+        'ART/SET2/LONE.BDB',
+        'BUILD/TEST.LOD',
+        'BUILD/OUT.IRW',
+        'BUILD/TEST.TBL',
+        'README.TXT',
+    ]);
+
+    it('sorts files by kind', () => {
+        expect(idx.byKind.img).toHaveLength(3);
+        expect(idx.byKind.lod.map((e) => e.key)).toEqual(['TEST']);
+        expect(idx.byKind.table).toHaveLength(1);
+        expect(idx.byKind.other.map((e) => e.path)).toEqual(['README.TXT']);
+    });
+
+    it('pairs backgrounds by folder and name', () => {
+        expect(idx.backgrounds.map((b) => [b.key, !!b.bdb, !!b.bdd])).toEqual([
+            ['FIELD', true, true],
+            ['LONE', true, false],
+        ]);
+    });
+
+    it('resolves DOS paths from a LOD', () => {
+        expect(idx.resolve('C:\\ART\\SET1\\SHAPES.IMG')?.path).toBe(
+            'ART/SET1/SHAPES.IMG',
+        );
+        expect(idx.resolve('D:\\ART\\SET2\\SHAPES.IMG')?.path).toBe(
+            'ART/SET2/shapes.img',
+        );
+        expect(idx.resolve('c:\\art\\set1\\field', 'bdb')?.path).toBe(
+            'ART/SET1/FIELD.BDB',
+        );
+        expect(idx.resolve('C:\\NOWHERE\\MISSING.IMG')).toBeUndefined();
+    });
+});

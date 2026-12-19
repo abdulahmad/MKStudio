@@ -38,8 +38,23 @@ importers:
 
   packages/dcs-decoder: {}
 
+  packages/formats:
+    devDependencies:
+      '@rstest/core':
+        specifier: ^0.0.9
+        version: 0.0.9
+      '@types/node':
+        specifier: 'catalog:'
+        version: 24.0.14
+      typescript:
+        specifier: 'catalog:'
+        version: 5.9.3
+
   packages/image-viewer:
     dependencies:
+      '@mkstudio/formats':
+        specifier: 'workspace:'
+        version: link:../formats
       '@nick/lz4':
         specifier: jsr:^0.3.4
         version: '@jsr/nick__lz4@0.3.4'
