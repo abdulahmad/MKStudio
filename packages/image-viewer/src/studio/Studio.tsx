@@ -105,6 +105,7 @@ export function Studio({ onClassic }: StudioProps) {
     const [about, setAbout] = useState(false);
     const [metaEl, setMetaEl] = useState<HTMLElement | null>(null);
     const [roms, setRoms] = useState<Record<string, LoadedRomSet>>({});
+    const [romErrors, setRomErrors] = useState<Record<string, string>>({});
     const romSets = useMemo(
         () => (source ? findRomSets(source) : []),
         [source],
@@ -114,8 +115,16 @@ export function Studio({ onClassic }: StudioProps) {
             if (!source || roms[id]) return;
             const entry = romSets.find((r) => r.id === id);
             if (!entry) return;
-            const set = await loadRomSet(source, entry);
-            setRoms((prev) => ({ ...prev, [id]: set }));
+            try {
+                const set = await loadRomSet(source, entry);
+                setRoms((prev) => ({ ...prev, [id]: set }));
+            } catch (e) {
+                // Say what failed instead of leaving "Reading chips…" up.
+                setRomErrors((prev) => ({
+                    ...prev,
+                    [id]: e instanceof Error ? e.message : String(e),
+                }));
+            }
         },
         [source, roms, romSets],
     );
@@ -234,7 +243,7 @@ export function Studio({ onClassic }: StudioProps) {
     );
 
     const subtitle = source
-        ? `${source.name} · ${source.index.byKind.img.length} IMG · ${source.index.byKind.lod.length} LOD · ${source.index.backgrounds.length} backgrounds · ${romSets.length} ROM sets${discs.length ? ` · ${discs.map((d) => (d.error ? `${fileName(d.path)}: unreadable` : `${fileName(d.path)} (${d.files} files)`)).join(', ')}` : ''}`
+        ? `${source.name} · ${source.index.byKind.img.length} IMG · ${source.index.byKind.lod.length} LOD · ${source.index.backgrounds.length} backgrounds · ${romSets.length} ROM sets${discs.length ? ` · ${discs.map((d) => (d.error ? `${fileName(d.path)}: unreadable` : `${fileName(d.path)} (${d.files} files${d.locked ? `, ${d.locked} password protected` : ''})`)).join(', ')}` : ''}`
         : 'Open a source folder to begin';
 
     return (
@@ -346,6 +355,7 @@ export function Studio({ onClassic }: StudioProps) {
                             open={open}
                             libs={libs}
                             roms={roms}
+                            romErrors={romErrors}
                             romSets={romSets}
                             ports={ports}
                             selection={selection}
@@ -404,6 +414,7 @@ interface CatalogProps {
     open: Record<string, boolean>;
     libs: Record<string, ImageLibrary>;
     roms: Record<string, LoadedRomSet>;
+    romErrors: Record<string, string>;
     romSets: RomSetEntry[];
     ports: PortsIndex | undefined;
     selection: Selection | undefined;
@@ -418,6 +429,7 @@ function Catalog({
     open,
     libs,
     roms,
+    romErrors,
     romSets,
     ports,
     selection,
@@ -511,7 +523,12 @@ function Catalog({
                                 {isOpen ? '▾' : '▸'} {r.label}
                                 {set ? ` (${set.sprites.length})` : ''}
                             </button>
-                            {isOpen && !set && (
+                            {isOpen && !set && romErrors[r.id] && (
+                                <p className="empty-note">
+                                    Could not read this set: {romErrors[r.id]}
+                                </p>
+                            )}
+                            {isOpen && !set && !romErrors[r.id] && (
                                 <p className="empty-note">
                                     Reading chips and scanning for image
                                     headers…
