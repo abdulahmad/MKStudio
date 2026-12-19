@@ -246,10 +246,10 @@ function fighterPalettes(
         const f = frames.frameOf.get(i);
         return f === undefined ? undefined : frames.frames[f][0];
     };
-    // The palette most frames of each fighter (clean-room group) name.
+    // The palette most frames of each fighter's table (else clean-room group) name.
     const votes = new Map<string, Map<number, number>>();
     sprites.forEach((s, i) => {
-        const g = clean[i]?.group;
+        const g = names[i]?.file ?? clean[i]?.group;
         if (!g || !s.paletteAddr || firstOf(i) !== i) return;
         const m = votes.get(g) ?? new Map<number, number>();
         m.set(s.paletteAddr, (m.get(s.paletteAddr) ?? 0) + 1);
@@ -292,7 +292,7 @@ function fighterPalettes(
             out[i] = own;
             return;
         }
-        const g = clean[i]?.group;
+        const g = names[i]?.file ?? clean[i]?.group;
         const fighterPal = g ? fighter.get(g) : undefined;
         // An effect's small palette (the laser eye's) can't colour a pose.
         const ok = (a: number | undefined) =>
@@ -300,8 +300,8 @@ function fighterPalettes(
         if (stem) {
             out[i] =
                 ok(stemPalette.get(stem)) ??
-                ok(lastAny) ??
                 ok(fighterPal) ??
+                ok(lastAny) ??
                 ok(lastFrame) ??
                 ok(prevAny) ??
                 lastAny ??
