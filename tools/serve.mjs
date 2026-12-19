@@ -28,7 +28,7 @@ if (!existsSync(join(dist, 'index.html'))) {
     process.exit(1);
 }
 const api = romsMiddleware(roms);
-createServer((req, res) => {
+const server = createServer((req, res) => {
     api(req, res, () => {
         const url = new URL(req.url ?? '/', 'http://localhost');
         if (url.pathname === '/') {
@@ -54,7 +54,18 @@ createServer((req, res) => {
         );
         createReadStream(full).pipe(res);
     });
-}).listen(port, () => {
+});
+server.on('error', (e) => {
+    if (e.code === 'EADDRINUSE') {
+        console.error(
+            `Port ${port} is already in use: MKStudio (or something else) is already running there.\n` +
+                `Open http://localhost:${port}/MKStudio/ or stop the other server, or pick another port: set PORT=4174`,
+        );
+        process.exit(1);
+    }
+    throw e;
+});
+server.listen(port, () => {
     console.log(
         `MKStudio: http://localhost:${port}/MKStudio/  (roms: ${roms})`,
     );

@@ -1638,17 +1638,16 @@ function RomChunks({
     const id = set.entry.id;
     const chunks: ReactNode[] = [];
     for (let c = 0; c < set.groups.length; c++) {
-        const { from, to, label } = set.groups[c];
+        const { items: members, label } = set.groups[c];
         const key = `${id}#${c}`;
         const items: ReactNode[] = [];
         const selectedHere =
             selection?.kind === 'rom' &&
             selection.set === id &&
-            selection.index >= from &&
-            selection.index < to;
+            members.includes(selection.index);
         const isOpen = open[key] || selectedHere || query !== '';
         if (isOpen) {
-            for (let i = from; i < to; i++) {
+            for (const i of members) {
                 const name = romName(set, i);
                 if (query && !name.toUpperCase().includes(query)) continue;
                 const m = set.sprites[i];
@@ -1678,7 +1677,7 @@ function RomChunks({
                     className="group-label is-toggle is-sub"
                     onClick={() => onToggle(key)}
                 >
-                    {isOpen ? '▾' : '▸'} {fileName(label)} ({to - from})
+                    {isOpen ? '▾' : '▸'} {fileName(label)} ({members.length})
                 </button>
                 {items}
             </div>,
@@ -1818,8 +1817,56 @@ function RomStage({
             });
         return out;
     }, [hurt, placed, hit]);
+    // Play the group (a table's images are often an animation's frames in
+    // order): one step per whole frame, or per piece with Whole frame off.
+    const group = useMemo(
+        () => set.groups.find((g) => g.items.includes(index)),
+        [set, index],
+    );
+    const steps = useMemo(() => {
+        if (!group) return [];
+        if (!whole) return group.items;
+        const seen = new Set<number>();
+        const out: number[] = [];
+        for (const i of group.items) {
+            const fr = set.frames.frameOf.get(i);
+            if (fr !== undefined) {
+                if (seen.has(fr)) continue;
+                seen.add(fr);
+            }
+            out.push(i);
+        }
+        return out;
+    }, [group, whole, set]);
+    const [playing, setPlaying] = useState(false);
+    const [fps, setFps] = useState(10);
+    useEffect(() => {
+        if (!playing || steps.length < 2) return;
+        const k = steps.indexOf(index);
+        const next = steps[(k + 1) % steps.length];
+        const t = setTimeout(
+            () => onSelect({ kind: 'rom', set: set.entry.id, index: next }),
+            1000 / fps,
+        );
+        return () => clearTimeout(t);
+    }, [playing, steps, index, fps, onSelect, set]);
+    // While playing, frame the whole loop so the picture doesn't jump about.
+    const loopBounds = useMemo(
+        () =>
+            playing
+                ? boundsOf(
+                      steps
+                          .slice(0, 400)
+                          .map((i) => place(set, i))
+                          .filter((p): p is Placed => p !== undefined),
+                  )
+                : undefined,
+        [playing, steps, place, set],
+    );
     const bounds = useMemo(() => {
-        const b = boundsOf(placed ? [placed] : []);
+        const b = loopBounds
+            ? { ...loopBounds }
+            : boundsOf(placed ? [placed] : []);
         for (const x of boxes) {
             b.left = Math.min(b.left, x.left);
             b.top = Math.min(b.top, x.top);
@@ -1827,13 +1874,14 @@ function RomStage({
             b.bottom = Math.max(b.bottom, x.top + x.height);
         }
         return b;
-    }, [placed, boxes]);
+    }, [placed, boxes, loopBounds]);
     const n = set.sprites.length;
     const go = (i: number) =>
         onSelect({ kind: 'rom', set: set.entry.id, index: (i + n) % n });
     useKeys({
         ArrowLeft: () => go(index - 1),
         ArrowRight: () => go(index + 1),
+        ' ': () => setPlaying((p) => !p),
         '+': () => setScale(Math.min(8, scale + 1)),
         '-': () => setScale(Math.max(1, scale - 1)),
     });
@@ -1877,9 +1925,31 @@ function RomStage({
                 <button type="button" onClick={() => go(index - 1)}>
                     Prev
                 </button>
+                <button
+                    type="button"
+                    className="play"
+                    onClick={() => setPlaying((p) => !p)}
+                    disabled={steps.length < 2}
+                    title={`Plays this group's ${steps.length} ${whole ? 'frames' : 'images'} in order`}
+                >
+                    {playing ? 'Pause' : 'Play group'}
+                </button>
                 <button type="button" onClick={() => go(index + 1)}>
                     Next
                 </button>
+                <label className="field slim">
+                    <span>
+                        Frames/s <b>{fps}</b>
+                    </span>
+                    <input
+                        type="range"
+                        min={1}
+                        max={60}
+                        step={1}
+                        value={fps}
+                        onChange={(e) => setFps(Number(e.target.value))}
+                    />
+                </label>
                 <label className="check">
                     <input
                         type="checkbox"
@@ -1934,7 +2004,7 @@ function RomStage({
                             [
                                 'Palette',
                                 palette !== undefined
-                                    ? `${hex(palette, 6)} in program${m.paletteAddr ? '' : ' (from an earlier header)'}`
+                                    ? `${hex(palette, 6)} in program${m.paletteAddr ? '' : " (its frame's or fighter's)"}`
                                     : 'none found',
                             ],
                         ]}
