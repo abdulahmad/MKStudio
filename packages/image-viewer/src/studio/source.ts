@@ -3,11 +3,15 @@
  * by kind, and cached parses.
  */
 import {
+    applyCleanSheet,
     assembleChipSet,
     type BdbFile,
     type BddFile,
     type Board,
+    type CleanName,
+    type CleanSheet,
     chipRole,
+    cleanSheetFor,
     Disc,
     detectBoard,
     type FolderEntry,
@@ -148,7 +152,10 @@ export interface LoadedRomSet {
     paletteOf: (number | undefined)[];
     /** Names from the user's own image header tables, by sprite index. */
     names: (FoundName | undefined)[];
-    /** List groups: one per table file where names are known, else runs of headers. */
+    /** Clean-room names shipped with MKStudio, when this program ROM has a sheet. */
+    clean: (CleanName | undefined)[];
+    cleanSheet?: CleanSheet;
+    /** List groups: by the user's table files, else clean-room groups, else runs. */
     groups: RomGroup[];
     warnings: string[];
 }
@@ -161,15 +168,15 @@ export interface RomGroup {
 
 const ROM_CHUNK = 200;
 
-function groupRomSprites(names: (FoundName | undefined)[]): RomGroup[] {
+function groupRomSprites(names: (string | undefined)[]): RomGroup[] {
     const groups: RomGroup[] = [];
     let i = 0;
     while (i < names.length) {
-        const file = names[i]?.file;
+        const file = names[i];
         let j = i + 1;
         while (
             j < names.length &&
-            names[j]?.file === file &&
+            names[j] === file &&
             (file || j - i < ROM_CHUNK)
         )
             j++;
@@ -339,7 +346,23 @@ export function loadRomSet(
             );
         }
         const names = await nameRomSprites(src, program, sprites, warnings);
-        const groups = groupRomSprites(names);
+        const digest = await crypto.subtle.digest(
+            'SHA-1',
+            program as Uint8Array<ArrayBuffer>,
+        );
+        const sha1 = [...new Uint8Array(digest)]
+            .map((b) => b.toString(16).padStart(2, '0'))
+            .join('');
+        const cleanSheet = cleanSheetFor(sha1);
+        const clean = cleanSheet
+            ? applyCleanSheet(
+                  cleanSheet,
+                  sprites.map((s) => s.metaAddr),
+              )
+            : sprites.map(() => undefined);
+        const groups = groupRomSprites(
+            sprites.map((_, i) => names[i]?.file ?? clean[i]?.group),
+        );
         return {
             entry,
             program,
@@ -347,6 +370,8 @@ export function loadRomSet(
             sprites,
             paletteOf,
             names,
+            clean,
+            cleanSheet,
             groups,
             warnings,
         };

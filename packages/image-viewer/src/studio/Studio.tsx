@@ -1586,7 +1586,11 @@ function About({ onClose }: { onClose: () => void }) {
 }
 
 function romName(set: LoadedRomSet, i: number) {
-    return set.names[i]?.label ?? hex(set.sprites[i].metaAddr, 6);
+    return (
+        set.names[i]?.label ??
+        set.clean[i]?.name ??
+        hex(set.sprites[i].metaAddr, 6)
+    );
 }
 
 function RomChunks({
@@ -1626,7 +1630,7 @@ function RomChunks({
                     <Item
                         key={i}
                         name={name}
-                        sub={`${named ? `${hex(m.metaAddr, 6)} · ` : ''}${m.width}×${m.height} · ${m.bpp || 8} bpp${m.zcom ? ' · packed' : ''}`}
+                        sub={`${named && set.clean[i] ? `${set.clean[i]?.name} · ` : ''}${named || set.clean[i] ? `${hex(m.metaAddr, 6)} · ` : ''}${m.width}×${m.height} · ${m.bpp || 8} bpp${m.zcom ? ' · packed' : ''}`}
                         current={
                             selection?.kind === 'rom' &&
                             selection.set === id &&
@@ -1739,10 +1743,17 @@ function RomStage({
                     <Detail
                         rows={[
                             [
-                                'Name',
+                                'Original name',
                                 set.names[index]
                                     ? `${set.names[index]?.label} (from your ${set.names[index]?.file})`
-                                    : 'unnamed (open the source folder with the image header tables to see names)',
+                                    : 'none (open a source folder with the image header tables to see the original names)',
+                            ],
+                            [
+                                'Clean name',
+                                set.clean[index]?.name ??
+                                    (set.cleanSheet
+                                        ? 'not named yet'
+                                        : 'no clean-room names for this ROM yet'),
                             ],
                             ['At', `${hex(m.metaAddr, 6)} in program`],
                             ['Size', `${m.width}×${m.height}`],
