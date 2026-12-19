@@ -27,6 +27,26 @@ Then **Open folder…** and pick a folder of art and build files.
 | `.LOD` load lists | **Load files**: each library the list names, whether it is in the folder, and a check that every image it names exists |
 | `.IRW` raw image files, `.TBL` image header tables | parsed by the library (`packages/formats`); not yet on screen |
 
+## Your roms/ folder
+
+Run MKStudio on your own computer and put your ROMs, discs and source folders in
+`roms/`, one folder per game (`mk1`, `mk2`, `mk3`, `umk3`, `wavenet`, `mkt-n64`,
+`mkt-pc`, `mkt-ps1`, or any name). A folder can be a link to where the files
+already are. They are listed in the **Game** menu and open with one click; the
+last game opens again next time. Everything in `roms/` is git-ignored. See
+[roms/README.md](roms/README.md).
+
+```
+pnpm install
+pnpm iv:dev                 # dev server, or:
+pnpm iv:build && pnpm start # http://localhost:4173/MKStudio/
+```
+
+When a folder has image header tables (`.TBL`) as well as the ROM chips, the
+ROMs tab names each image from your tables and groups the list by table. The
+names come from your files when you open them; none are stored in this
+repository.
+
 ## Shared parser library
 
 `packages/formats` (`@mkstudio/formats`) has no UI code, so the viewer and command-line tools share it:
