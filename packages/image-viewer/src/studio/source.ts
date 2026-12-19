@@ -168,11 +168,18 @@ export interface LoadedRomSet {
 
 export interface RomGroup {
     label: string;
-    from: number;
-    to: number;
+    /** Sprite indexes, in ROM order (a table's images may be interleaved with another's). */
+    items: number[];
 }
 
 const ROM_CHUNK = 200;
+
+/**
+ * Largest anchor offset a scanned header may have. The classic viewer's 100
+ * hid real pieces (MK2 Baraka's high-kick foot sits 101 above its anchor), so
+ * frames that list them came apart.
+ */
+const MAX_ANCHOR = 256;
 
 /** GSP bit address of byte 0 of the program ROM. */
 const PROGRAM_BASE = 0xff800000;
@@ -216,22 +223,127 @@ function plausibleHeaders(
     );
 }
 
+/**
+ * The palette each image is drawn with. Most headers name none: the game
+ * draws a fighter's frames with the fighter's palette (from a per-fighter
+ * palette table in the program), and a later piece of a frame may name the
+ * fighter's other colour set (Kano's second strips name his alternate
+ * colours), which is not used.
+ * So: a frame uses its first piece's palette, else the last one a frame's
+ * first piece named in the same table, else the palette most of its
+ * fighter's frames name. Effects between frames (the laser eye, the ice
+ * ball) name their own, which then don't leak into the frames after them.
+ */
+function fighterPalettes(
+    sprites: Metadata[],
+    frames: FrameLists,
+    names: (FoundName | undefined)[],
+    clean: (CleanName | undefined)[],
+    /** Whether the palette at addr has a colour for every pixel of sprite i. */
+    fits: (i: number, addr: number) => boolean,
+): (number | undefined)[] {
+    const firstOf = (i: number) => {
+        const f = frames.frameOf.get(i);
+        return f === undefined ? undefined : frames.frames[f][0];
+    };
+    // The palette most frames of each fighter (clean-room group) name.
+    const votes = new Map<string, Map<number, number>>();
+    sprites.forEach((s, i) => {
+        const g = clean[i]?.group;
+        if (!g || !s.paletteAddr || firstOf(i) !== i) return;
+        const m = votes.get(g) ?? new Map<number, number>();
+        m.set(s.paletteAddr, (m.get(s.paletteAddr) ?? 0) + 1);
+        votes.set(g, m);
+    });
+    const fighter = new Map<string, number>();
+    for (const [g, m] of votes)
+        fighter.set(g, [...m].sort((x, y) => y[1] - x[1])[0][0]);
+    // A move's frames share a name stem (a move's frames are numbered: name 1A, name 2A…): a palette
+    // named in the stem carries on through it, and no further, so the ice
+    // blast's palette stays off the frames after it.
+    const stemOf = (i: number) =>
+        names[i]?.label.replace(/\d+[A-Z]?$/i, '') || undefined;
+    const stemPalette = new Map<string, number>();
+    const out: (number | undefined)[] = [];
+    let table: string | undefined;
+    let lastFrame: number | undefined;
+    let lastAny: number | undefined;
+    // The last one named anywhere: a table that names none (MK3's second Sub-Zero
+    // table, him frozen) is drawn with what came before it, as the game did.
+    let prevAny: number | undefined;
+    sprites.forEach((s, i) => {
+        const t = names[i]?.file ?? clean[i]?.group;
+        if (t !== table) {
+            table = t;
+            lastFrame = undefined;
+            lastAny = undefined;
+        }
+        const first = firstOf(i);
+        const own = s.paletteAddr;
+        const stem = stemOf(i);
+        if (own && (first === undefined || first === i)) {
+            lastAny = own;
+            prevAny = own;
+            if (first === i) lastFrame = own;
+            if (stem) stemPalette.set(stem, own);
+        }
+        if (first !== undefined && first !== i) return; // from its first piece
+        if (own) {
+            out[i] = own;
+            return;
+        }
+        const g = clean[i]?.group;
+        const fighterPal = g ? fighter.get(g) : undefined;
+        // An effect's small palette (the laser eye's) can't colour a pose.
+        const ok = (a: number | undefined) =>
+            a !== undefined && fits(i, a) ? a : undefined;
+        if (stem) {
+            out[i] =
+                ok(stemPalette.get(stem)) ??
+                ok(lastAny) ??
+                ok(fighterPal) ??
+                ok(lastFrame) ??
+                ok(prevAny) ??
+                lastAny ??
+                prevAny;
+            return;
+        }
+        // No names: the previous frame's or image's.
+        out[i] =
+            first === undefined
+                ? (ok(lastAny) ?? fighterPal ?? lastAny ?? prevAny)
+                : (lastFrame ?? fighterPal ?? lastAny ?? prevAny);
+    });
+    sprites.forEach((_, i) => {
+        const first = firstOf(i);
+        if (first !== undefined && first !== i) out[i] = out[first];
+    });
+    return out;
+}
+
 function groupRomSprites(names: (string | undefined)[]): RomGroup[] {
+    // One group per table, even where two tables' images interleave in the
+    // ROM (two of UMK3's Jax tables); unnamed runs in chunks.
     const groups: RomGroup[] = [];
+    const byName = new Map<string, RomGroup>();
     let i = 0;
     while (i < names.length) {
         const file = names[i];
+        if (file) {
+            let g = byName.get(file);
+            if (!g) {
+                g = { label: file, items: [] };
+                byName.set(file, g);
+                groups.push(g);
+            }
+            g.items.push(i++);
+            continue;
+        }
         let j = i + 1;
-        while (
-            j < names.length &&
-            names[j] === file &&
-            (file || j - i < ROM_CHUNK)
-        )
-            j++;
+        while (j < names.length && !names[j] && j - i < ROM_CHUNK) j++;
         groups.push({
-            label: file ?? `Unnamed headers ${i + 1}–${j}`,
-            from: i,
-            to: j,
+            label: `Unnamed headers ${i + 1}–${j}`,
+            items: Array.from({ length: j - i }, (_, k) => i + k),
         });
         i = j;
     }
@@ -433,6 +545,7 @@ export function loadRomSet(
                 t.start,
                 gfx.length * 8,
                 t.mk1,
+                MAX_ANCHOR,
             );
             const drawn = hits.filter((h) =>
                 decodeAsRaw(h, gfx)?.some((p) => p !== 0),
@@ -499,15 +612,18 @@ export function loadRomSet(
                 yOffset: m.yOffset,
             })),
         );
-        // A later piece of a frame can name another colour set (Sub-Zero's B
-        // strips name a green one): don't let that carry on to later frames.
-        let carried: number | undefined;
-        sprites.forEach((s, i) => {
-            const f = frames.frameOf.get(i);
-            const laterPiece = f !== undefined && frames.frames[f][0] !== i;
-            if (s.paletteAddr && !laterPiece) carried = s.paletteAddr;
-            paletteOf[i] = s.paletteAddr ?? carried;
-        });
+        paletteOf.splice(
+            0,
+            paletteOf.length,
+            ...fighterPalettes(sprites, frames, names, clean, (i, addr) => {
+                const pal = romPalette(program, addr);
+                if (!pal) return false;
+                const px = decodeAsRaw(sprites[i], gfx);
+                let max = 0;
+                if (px) for (const v of px) if (v > max) max = v;
+                return max < pal.length;
+            }),
+        );
         return {
             entry,
             program,

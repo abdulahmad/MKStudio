@@ -8,6 +8,9 @@ This repository holds code only. It contains no ROMs, art, sound or game source.
 
 ## Run
 
+MKStudio is a pnpm workspace: use pnpm, not npm (`npm i` fails on pnpm's
+`catalog:` versions). If pnpm is missing, `corepack enable` gets it.
+
 ```
 pnpm install
 pnpm run iv:dev      # dev server
@@ -22,7 +25,7 @@ Then **Open folder…** and pick a folder of art and build files.
 | --- | --- |
 | `.IMG` image libraries | **Images** (pictures, palette, header fields) and **Anims** (sequences and scripts, played at a tick rate you can change) |
 | `.BDB` + `.BDD` backgrounds | **Backgrounds**: every block drawn with its palette, each module can be hidden, block flips can be turned off |
-| Chip-by-chip ROM sets: Wolf unit (MK3, UMK3, WaveNet: `u54`/`u63` program, `u110`-`u133` graphics) and T unit (MK2, MK1 rev 5: `uj12`/`ug12` program, `ug14`-`uj22` graphics), or combined `.maincpu` + `.gfxrom` files (MK1-UMK3) | **ROMs**: no LOD needed. The program ROM is scanned for image headers (img-viewer's scanner) and each one is drawn from the graphics ROMs. Colours use the last palette a header named, so some are wrong until names and palettes come from the source tables |
+| Chip-by-chip ROM sets: Wolf unit (MK3, UMK3, WaveNet: `u54`/`u63` program, `u110`-`u133` graphics) and T unit (MK2, MK1 rev 5: `uj12`/`ug12` program, `ug14`-`uj22` graphics), or combined `.maincpu` + `.gfxrom` files (MK1-UMK3) | **ROMs**: no LOD needed. The program ROM is scanned for image headers (img-viewer's scanner) and each one is drawn from the graphics ROMs. Colours: a frame uses its fighter's palette (the one its first piece, or its fighter's frames, name), so effects' palettes don't leak into poses. **Play group** steps through a table's frames at the speed you pick |
 | DCS sound ROMs (`.u2`, `u2.rom`, `su2.l1`, `.bnk`, `.snd4`), the MKT N64 ROM, MKT PC `.dat` sprite files, MKT N64 art source (`.att` with its palettes and `.dct`), UMK3 iOS, MK Advance | **Ports & sound**: shown with img-viewer's own readers, with their settings on the right. The folder is scanned for these only when the tab is opened |
 | CD images: `.cue` with its `.bin` tracks, `.iso`, or a raw `.bin`/`.img` (2048, 2352 or 2336-byte sectors) | Opened as a folder named after the image, so MKT PC and PS1 `.dat` files open straight from the disc. Zip archives (also on a disc, like MKT PC's `DOS/MKTRIL.ZIP`) open the same way. Read a range at a time, never whole |
 | `.LOD` load lists | **Load files**: each library the list names, whether it is in the folder, and a check that every image it names exists |

@@ -99,6 +99,8 @@ export function scanForSprites(
     start: number,
     gfxromLenInBits: number,
     mk1: boolean = false,
+    /** Largest anchor offset taken: real ones pass 100 (a high kick's piece). */
+    maxOffset = 100,
 ) {
     const end = start + gfxromLenInBits;
     const dataView = ArrayBuffer.isView(buffer)
@@ -116,8 +118,8 @@ export function scanForSprites(
                 width > 0 &&
                 height < 300 &&
                 height > 0 &&
-                Math.abs(xOffset) < 100 &&
-                Math.abs(yOffset) < 100
+                Math.abs(xOffset) < maxOffset &&
+                Math.abs(yOffset) < maxOffset
             ) {
                 results.push({
                     ...meta,
