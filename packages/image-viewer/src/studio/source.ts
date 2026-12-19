@@ -3,20 +3,21 @@
  * by kind, and cached parses.
  */
 import {
-    assembleWolfSet,
+    assembleChipSet,
     type BdbFile,
     type BddFile,
+    type Board,
+    chipRole,
+    detectBoard,
     type FolderEntry,
     type FolderIndex,
     type ImageLibrary,
     indexFolder,
     type LodFile,
-    looksLikeWolfSet,
     parseBdb,
     parseBdd,
     parseLod,
     readImgLibrary,
-    wolfChipRole,
 } from '@mkstudio/formats';
 import { BufferPtr } from '@mkstudio/formats/img/BufferPtr';
 import { processPaletteInFormat } from '@mkstudio/formats/img/palettes';
@@ -124,7 +125,7 @@ export function fileName(path: string): string {
 export interface RomSetEntry {
     id: string;
     label: string;
-    kind: 'wolf' | 'combined';
+    kind: Board | 'combined';
     files: string[];
     mk1?: boolean;
 }
@@ -148,16 +149,17 @@ export function findRomSets(src: SourceFolder): RomSetEntry[] {
     const out: RomSetEntry[] = [];
     for (const [dir, paths] of byDir) {
         const names = paths.map(fileName);
-        if (looksLikeWolfSet(names)) {
-            const files = paths.filter((p) => wolfChipRole(fileName(p)));
+        const board = detectBoard(names);
+        if (board) {
+            const files = paths.filter((p) => chipRole(board, fileName(p)));
             const prog =
                 files.find(
-                    (p) => wolfChipRole(fileName(p))?.kind === 'program',
+                    (p) => chipRole(board, fileName(p))?.kind === 'program',
                 ) ?? dir;
             out.push({
-                id: `wolf:${dir}`,
-                label: `${dir || src.name} · ${fileName(prog)}`,
-                kind: 'wolf',
+                id: `${board}:${dir}`,
+                label: `${dir || src.name} · ${board === 'wolf' ? 'Wolf unit' : 'T unit'} · ${fileName(prog)}`,
+                kind: board,
                 files,
             });
         }
@@ -195,14 +197,14 @@ export function loadRomSet(
         let program: Uint8Array;
         let gfx: Uint8Array;
         const warnings: string[] = [];
-        if (entry.kind === 'wolf') {
+        if (entry.kind !== 'combined') {
             const chips = await Promise.all(
                 entry.files.map(async (p) => ({
                     name: fileName(p),
                     bytes: await read(p),
                 })),
             );
-            const set = assembleWolfSet(chips);
+            const set = assembleChipSet(entry.kind, chips);
             program = set.program;
             gfx = set.gfx;
             warnings.push(...set.warnings);

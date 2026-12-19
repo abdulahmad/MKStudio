@@ -1,10 +1,12 @@
 import { describe, expect, it } from '@rstest/core';
 import {
+    assembleChipSet,
     assembleWolfSet,
     buildIrw,
     chipPosition,
     decodeDmaControl,
     decodeHeader,
+    detectBoard,
     encodeHeader,
     indexFolder,
     isIrw,
@@ -19,6 +21,7 @@ import {
     readImgLibrary,
     renderBackground,
     rgb555ToRgba,
+    tunitChipRole,
     WOLF_BANK_SIZE,
     wolfChipRole,
 } from '../src/index';
@@ -308,5 +311,43 @@ describe('Wolf unit ROM sets', () => {
         expect(set.warnings.filter((w) => w.includes('bank 5'))).toHaveLength(
             3,
         );
+    });
+});
+
+describe('T unit ROM sets', () => {
+    const chip = (name: string, fill: number, size = 2) => ({
+        name,
+        bytes: Uint8Array.from({ length: size }, (_, i) => fill + i),
+    });
+
+    it('detects the board and lays out banks by chip size', () => {
+        const chips = [
+            chip('game_rom_uj12.uj12', 0x10),
+            chip('game_rom_ug12.ug12', 0x20),
+            chip('x_ug14.ug14', 0xa0),
+            chip('x_uj14.uj14', 0xb0),
+            chip('x_ug19.ug19', 0xc0),
+            chip('x_uj19.uj19', 0xd0),
+            chip('x_ug17.ug17', 0xe0),
+        ];
+        const names = chips.map((c) => c.name);
+        expect(detectBoard(names)).toBe('tunit');
+        expect(detectBoard(['a-u54.bin', 'a-u63.bin', 'a-u133.bin'])).toBe(
+            'wolf',
+        );
+        expect(detectBoard(['readme.txt'])).toBeUndefined();
+        expect(tunitChipRole('x_uj20.uj20')).toEqual({
+            kind: 'gfx',
+            bank: 1,
+            lane: 3,
+        });
+        const set = assembleChipSet('tunit', chips);
+        expect([...set.program]).toEqual([0x10, 0x20, 0x11, 0x21]);
+        expect([...set.gfx.subarray(0, 8)]).toEqual([
+            0xa0, 0xb0, 0xc0, 0xd0, 0xa1, 0xb1, 0xc1, 0xd1,
+        ]);
+        expect(set.banks).toEqual([0, 2]);
+        expect(set.gfx.length).toBe(2 * 8 + 8);
+        expect(set.gfx[16]).toBe(0xe0);
     });
 });

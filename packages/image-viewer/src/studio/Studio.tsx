@@ -330,8 +330,10 @@ function Catalog({
             return (
                 <p className="empty-note">
                     No ROM sets in this folder. MKStudio finds a set from its
-                    chip files (u54 and u63 for the program, u110 to u133 for
-                    graphics), or from combined .maincpu and .gfxrom files.
+                    chip files: Wolf unit (MK3, UMK3, WaveNet: u54/u63 program,
+                    u110-u133 graphics) or T unit (MK2, MK1 rev 5: uj12/ug12
+                    program, ug14-uj22 graphics). It also reads combined
+                    .maincpu and .gfxrom files.
                 </p>
             );
         }

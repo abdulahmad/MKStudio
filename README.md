@@ -22,7 +22,7 @@ Then **Open folder…** and pick a folder of art and build files.
 | --- | --- |
 | `.IMG` image libraries | **Images** (pictures, palette, header fields) and **Anims** (sequences and scripts, played at a tick rate you can change) |
 | `.BDB` + `.BDD` backgrounds | **Backgrounds**: every block drawn with its palette, each module can be hidden, block flips can be turned off |
-| Chip-by-chip ROM sets (MK3, UMK3, WaveNet: `u54`/`u63` program, `u110`-`u133` graphics), or combined `.maincpu` + `.gfxrom` files (MK1-UMK3) | **ROMs**: no LOD needed. The program ROM is scanned for image headers (img-viewer's scanner) and each one is drawn from the graphics ROMs. Colours use the last palette a header named, so some are wrong until names and palettes come from the source tables |
+| Chip-by-chip ROM sets: Wolf unit (MK3, UMK3, WaveNet: `u54`/`u63` program, `u110`-`u133` graphics) and T unit (MK2, MK1 rev 5: `uj12`/`ug12` program, `ug14`-`uj22` graphics), or combined `.maincpu` + `.gfxrom` files (MK1-UMK3) | **ROMs**: no LOD needed. The program ROM is scanned for image headers (img-viewer's scanner) and each one is drawn from the graphics ROMs. Colours use the last palette a header named, so some are wrong until names and palettes come from the source tables |
 | `.LOD` load lists | **Load files**: each library the list names, whether it is in the folder, and a check that every image it names exists |
 | `.IRW` raw image files, `.TBL` image header tables | parsed by the library (`packages/formats`); not yet on screen |
 
@@ -35,7 +35,7 @@ Then **Open folder…** and pick a folder of art and build files.
 - `irw.ts`: IRW files, records and checksums (and a writer).
 - `image-header.ts`: image headers from table text or bytes, laid out by `IHDR`, and the DMA control word.
 - `background.ts`: BDB and BDD files, and a renderer that draws a background to RGBA.
-- `rom.ts`: assembles a Wolf unit ROM set (MK3, UMK3, WaveNet) from its chip files.
+- `rom.ts`: assembles Wolf unit (MK3, UMK3, WaveNet) and T unit (MK2, MK1 rev 5) ROM sets from their chip files, using MAME's chip layouts.
 - `folder.ts`: sorts a folder's files by kind, pairs backgrounds, and finds the files a LOD names from its DOS paths.
 
 ## Credits
