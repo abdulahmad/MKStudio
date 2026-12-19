@@ -1674,14 +1674,22 @@ function RomChunks({
 function placeRomFrame(set: LoadedRomSet, i: number): Placed | undefined {
     const f = set.frames.frameOf.get(i);
     if (f === undefined) return placeRomSprite(set, i);
-    const pieces = set.frames.frames[f]
-        .map((j) => placeRomSprite(set, j))
+    // The game draws every piece with the fighter's palette, so the pieces
+    // share the first piece's (a later piece's own may be another colour set).
+    const list = set.frames.frames[f];
+    const palette = set.paletteOf[list[0]];
+    const pieces = list
+        .map((j) => placeRomSprite(set, j, palette))
         .filter((p): p is Placed => p !== undefined);
     return mergePlaced(pieces);
 }
 
-function placeRomSprite(set: LoadedRomSet, i: number): Placed | undefined {
-    const image = romSpriteImage(set, i);
+function placeRomSprite(
+    set: LoadedRomSet,
+    i: number,
+    palette?: number,
+): Placed | undefined {
+    const image = romSpriteImage(set, i, palette);
     if (!image) return undefined;
     const m = set.sprites[i];
     return { image, x: -m.xOffset, y: -m.yOffset };

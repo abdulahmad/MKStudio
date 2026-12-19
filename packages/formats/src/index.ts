@@ -9,6 +9,7 @@ export * from './img/parse-image';
 export * from './img/parse-image-header';
 export * from './irw';
 export * from './lod';
+export * from './name-map';
 export * from './names';
 export * from './rom';
 export * from './sound-list';

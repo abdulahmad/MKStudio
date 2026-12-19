@@ -13,6 +13,7 @@ import {
     encodeHeader,
     findFrameLists,
     findStrikeTable,
+    fitNameMap,
     headerPattern,
     indexFolder,
     isIrw,
@@ -26,6 +27,7 @@ import {
     parseCue,
     parseHeaderTable,
     parseIhdr,
+    parseImageNameMap,
     parseIrw,
     parseLod,
     parseSoundList,
@@ -714,5 +716,41 @@ describe('multi-piece frames', () => {
         expect(frames).toEqual([[0, 1]]);
         expect(frameOf.get(1)).toBe(0);
         expect(frameOf.has(2)).toBe(false);
+    });
+});
+
+describe('image name maps', () => {
+    const csv = [
+        '# a note',
+        'header_addr,header_words,width,height,name,table',
+        'FF800800,7,10,20,ALPHA,A.TBL',
+        'FF800900,7,12,20,BRAVO,',
+        'FF800A00,7,5,5,CHARLIE,A.TBL',
+    ].join('\n');
+
+    it('reads rows as program byte offsets', () => {
+        const m = parseImageNameMap(csv, 'names.csv');
+        expect(m.map((x) => [x.offset, x.label, x.file])).toEqual([
+            [0x100, 'ALPHA', 'A.TBL'],
+            [0x120, 'BRAVO', 'names.csv'],
+            [0x140, 'CHARLIE', 'A.TBL'],
+        ]);
+    });
+
+    it('keeps names only for a program the map fits', () => {
+        const m = parseImageNameMap(csv, 'names.csv');
+        const fits = fitNameMap(
+            m,
+            new Map([
+                [0x100, { width: 10, height: 20 }],
+                [0x120, { width: 12, height: 20 }],
+            ]),
+        );
+        expect([...fits.keys()]).toEqual([0x100, 0x120]);
+        const other = fitNameMap(
+            m,
+            new Map([[0x100, { width: 1, height: 1 }]]),
+        );
+        expect(other.size).toBe(0);
     });
 });
