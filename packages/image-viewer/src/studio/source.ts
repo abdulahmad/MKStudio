@@ -250,15 +250,27 @@ async function nameRomSprites(
     if (tables.length === 0 && maps.length === 0)
         return sprites.map(() => undefined);
     // A few at a time: hundreds of requests at once can fail in the browser.
+    // A table that can't be read is skipped, not allowed to stop the load.
     const texts: { file: string; text: string }[] = [];
+    const unread: string[] = [];
     for (let i = 0; i < tables.length; i += 8)
-        texts.push(
-            ...(await Promise.all(
-                tables.slice(i, i + 8).map(async (t) => ({
-                    file: t.path,
-                    text: latin1(new Uint8Array(await readBytes(src, t))),
-                })),
-            )),
+        for (const r of await Promise.all(
+            tables.slice(i, i + 8).map(async (t) => {
+                try {
+                    return {
+                        file: t.path,
+                        text: latin1(new Uint8Array(await readBytes(src, t))),
+                    };
+                } catch {
+                    unread.push(t.path);
+                    return undefined;
+                }
+            }),
+        ))
+            if (r) texts.push(r);
+    if (unread.length)
+        warnings.push(
+            `Names: ${unread.length} image header tables could not be read (first: ${unread[0]})`,
         );
     const located = locateTables(program, texts);
     const names = sprites.map((s) => located.names.get(s.metaAddr));
@@ -269,7 +281,13 @@ async function nameRomSprites(
     // Name maps (a CSV per program, from the disassembly) fill the rest.
     const bySize = new Map(sprites.map((s) => [s.metaAddr, s]));
     for (const m of maps) {
-        const text = latin1(new Uint8Array(await readBytes(src, m)));
+        let text: string;
+        try {
+            text = latin1(new Uint8Array(await readBytes(src, m)));
+        } catch {
+            warnings.push(`Names: ${m.path} could not be read`);
+            continue;
+        }
         const fit = fitNameMap(parseImageNameMap(text, m.path), bySize);
         if (fit.size === 0) continue;
         let added = 0;
@@ -685,6 +703,8 @@ function virtualFile(
 export interface DiscReport {
     path: string;
     files: number;
+    /** Password-protected zip entries, left out. */
+    locked?: number;
     error?: string;
 }
 
@@ -764,14 +784,21 @@ export async function expandDiscs(
                     : rangeReader(file);
             const entries = await listZip(read, file.size);
             const root = p.replace(/\.zip$/i, '');
-            for (const e of entries) {
+            // Password-protected entries can't be read: leave them out, or
+            // they stand in for loose copies of the same files and fail.
+            const readable = entries.filter((e) => !e.encrypted);
+            for (const e of readable) {
                 const vp = `${root}/${e.path}`;
                 added.set(
                     vp,
                     virtualFile(vp, e.size, () => readZipEntry(read, e)),
                 );
             }
-            discs.push({ path: p, files: entries.length });
+            discs.push({
+                path: p,
+                files: readable.length,
+                locked: entries.length - readable.length || undefined,
+            });
         } catch (e) {
             discs.push({ path: p, files: 0, error: String(e) });
         }

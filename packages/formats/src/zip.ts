@@ -12,6 +12,8 @@ export interface ZipEntry {
     size: number;
     /** Offset of the local file header. */
     offset: number;
+    /** Password protected (general purpose flag bit 0): can't be read. */
+    encrypted: boolean;
 }
 
 const u16 = (b: Uint8Array, at: number) => b[at] | (b[at + 1] << 8);
@@ -40,6 +42,7 @@ export async function listZip(
     let p = 0;
     for (let n = 0; n < count && p + 46 <= cd.length; n++) {
         if (u32(cd, p) !== 0x02014b50) throw new Error('bad central directory');
+        const flags = u16(cd, p + 8);
         const method = u16(cd, p + 10);
         const compressedSize = u32(cd, p + 20);
         const size = u32(cd, p + 24);
@@ -52,7 +55,14 @@ export async function listZip(
         ).replace(/\\/g, '/');
         p += 46 + nameLen + extraLen + commentLen;
         if (path.endsWith('/')) continue;
-        out.push({ path, method, compressedSize, size, offset });
+        out.push({
+            path,
+            method,
+            compressedSize,
+            size,
+            offset,
+            encrypted: (flags & 1) !== 0,
+        });
     }
     return out;
 }
@@ -68,6 +78,7 @@ export async function readZipEntry(
     read: ReadAt,
     e: ZipEntry,
 ): Promise<Uint8Array> {
+    if (e.encrypted) throw new Error(`${e.path}: password protected`);
     const head = await read(e.offset, 30);
     if (u32(head, 0) !== 0x04034b50)
         throw new Error(`${e.path}: bad local header`);

@@ -487,6 +487,8 @@ describe('zip archives', () => {
         const files = [
             { name: 'ART/A.DAT', data: enc('stored bytes'), method: 0 },
             { name: 'ART/B.DAT', data: enc('deflated '.repeat(20)), method: 8 },
+            // Password protected (flag bit 0): listed as such, not read.
+            { name: 'ART/C.DAT', data: enc('locked'), method: 0, flags: 1 },
         ];
         const parts: number[] = [];
         const central: number[] = [];
@@ -521,8 +523,7 @@ describe('zip archives', () => {
                 ...le(0x02014b50, 4),
                 ...le(20, 2),
                 ...le(20, 2),
-                0,
-                0,
+                ...le(f.flags ?? 0, 2),
                 ...le(f.method, 2),
                 0,
                 0,
@@ -563,7 +564,15 @@ describe('zip archives', () => {
         ]);
         const read = async (o: number, n: number) => zip.slice(o, o + n);
         const entries = await listZip(read, zip.length);
-        expect(entries.map((e) => e.path)).toEqual(['ART/A.DAT', 'ART/B.DAT']);
+        expect(entries.map((e) => e.path)).toEqual([
+            'ART/A.DAT',
+            'ART/B.DAT',
+            'ART/C.DAT',
+        ]);
+        expect(entries.map((e) => e.encrypted)).toEqual([false, false, true]);
+        await expect(readZipEntry(read, entries[2])).rejects.toThrow(
+            'password protected',
+        );
         const dec = new TextDecoder();
         expect(dec.decode(await readZipEntry(read, entries[0]))).toBe(
             'stored bytes',
