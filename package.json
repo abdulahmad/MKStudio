@@ -12,7 +12,8 @@
     "iv:dev": "pnpm run --filter image-viewer dev",
     "iv:format": "pnpm run --filter image-viewer format",
     "iv:preview": "pnpm run --filter image-viewer preview",
-    "cli": "pnpm run -C packages/image-viewer cli"
+    "cli": "pnpm run -C packages/image-viewer cli",
+    "start": "node tools/serve.mjs"
   },
   "keywords": [],
   "author": "",

@@ -38,13 +38,16 @@ import {
 import { PortStage, type PortsIndex, scanPorts } from './ports';
 import {
     dirOf,
+    fetchLocalGames,
     fileName,
     findRomSets,
     type LoadedRomSet,
+    type LocalGame,
     loadBackground,
     loadImg,
     loadLod,
     loadRomSet,
+    openLocalGame,
     openSourceFolder,
     type RomSetEntry,
     romSpriteImage,
@@ -64,6 +67,9 @@ const MODES: { id: Mode; label: string; icon: string }[] = [
     { id: 'ports', label: 'Ports & sound', icon: '♪' },
     { id: 'lods', label: 'Load files', icon: '≡' },
 ];
+
+/** localStorage key for the roms/ game opened last. */
+const LAST_GAME_KEY = 'mkstudio.lastGame';
 
 /** Longest list shown per group in Ports & sound; search narrows it. */
 const PORT_LIST_MAX = 500;
@@ -122,17 +128,51 @@ export function Studio({ onClassic }: StudioProps) {
     }, [mode, source, ports, romSets]);
     const folderInput = useRef<HTMLInputElement>(null);
 
-    const onFolder = useCallback((e: ChangeEvent<HTMLInputElement>) => {
-        if (!e.target.files?.length) return;
-        const src = openSourceFolder(Array.from(e.target.files));
+    const applySource = useCallback((src: SourceFolder) => {
         setSource(src);
         setLibs({});
         setRoms({});
         setPorts(undefined);
         setOpen({});
         setSelection(undefined);
-        e.target.value = '';
     }, []);
+
+    const onFolder = useCallback(
+        (e: ChangeEvent<HTMLInputElement>) => {
+            if (!e.target.files?.length) return;
+            applySource(openSourceFolder(Array.from(e.target.files)));
+            setGameId('');
+            e.target.value = '';
+        },
+        [applySource],
+    );
+
+    // The local roms/ folder: listed in the Game menu when the page is served
+    // from your own computer (dev server or pnpm start), absent on the web.
+    const [games, setGames] = useState<LocalGame[]>([]);
+    const [gameId, setGameId] = useState('');
+    const pickGame = useCallback(
+        (id: string, list: LocalGame[]) => {
+            const game = list.find((g) => g.id === id);
+            setGameId(game ? id : '');
+            if (!game) return;
+            localStorage.setItem(LAST_GAME_KEY, id);
+            applySource(openLocalGame(game));
+        },
+        [applySource],
+    );
+    useEffect(() => {
+        let live = true;
+        void fetchLocalGames().then((list) => {
+            if (!live || list.length === 0) return;
+            setGames(list);
+            const last = localStorage.getItem(LAST_GAME_KEY);
+            if (last && list.some((g) => g.id === last)) pickGame(last, list);
+        });
+        return () => {
+            live = false;
+        };
+    }, [pickGame]);
 
     const ensureLib = useCallback(
         async (path: string) => {
@@ -190,6 +230,25 @@ export function Studio({ onClassic }: StudioProps) {
                     </div>
                 </div>
                 <div className="head-controls">
+                    {games.length > 0 && (
+                        <label className="field game-pick">
+                            <span>Game</span>
+                            <select
+                                value={gameId}
+                                onChange={(e) =>
+                                    pickGame(e.target.value, games)
+                                }
+                                title="Games in your local roms/ folder"
+                            >
+                                <option value="">Choose…</option>
+                                {games.map((g) => (
+                                    <option key={g.id} value={g.id}>
+                                        {g.label} ({g.files.length} files)
+                                    </option>
+                                ))}
+                            </select>
+                        </label>
+                    )}
                     <div className="open-files">
                         <button
                             type="button"

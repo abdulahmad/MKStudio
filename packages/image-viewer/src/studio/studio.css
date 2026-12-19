@@ -586,3 +586,13 @@
     padding: 3px 8px;
     margin: 2px;
 }
+.studio .game-pick select {
+    background: var(--raise);
+    color: var(--text);
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    padding: 5px 8px;
+    font: inherit;
+    font-size: 13px;
+    max-width: 280px;
+}

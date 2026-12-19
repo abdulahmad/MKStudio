@@ -14,3 +14,7 @@ dist/
 .idea
 
 fixture/
+
+# Your own ROMs and source folders (see roms/README.md). Never commit them.
+/roms/*
+!/roms/README.md

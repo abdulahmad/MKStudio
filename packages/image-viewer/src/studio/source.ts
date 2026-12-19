@@ -372,3 +372,58 @@ export function romSpriteImage(
     }
     return new ImageData(rgba, meta.paddedWidth, meta.height);
 }
+
+/** A game folder from the local roms/ folder (only when run on your own computer). */
+export interface LocalGame {
+    id: string;
+    label: string;
+    files: { path: string; size: number }[];
+}
+
+const ROMS_API = '/api/roms';
+
+/** Lists roms/ games, or [] when the page is not served with a roms folder. */
+export async function fetchLocalGames(): Promise<LocalGame[]> {
+    try {
+        const res = await fetch(ROMS_API, { cache: 'no-store' });
+        if (!res.ok) return [];
+        const type = res.headers.get('content-type') ?? '';
+        if (!type.includes('json')) return [];
+        const body = (await res.json()) as { games?: LocalGame[] };
+        return body.games ?? [];
+    } catch {
+        return [];
+    }
+}
+
+/**
+ * Opens a roms/ game like a picked folder. Files are fetched only when read,
+ * through the same arrayBuffer()/text() calls a picked File answers.
+ */
+export function openLocalGame(game: LocalGame): SourceFolder {
+    const files = game.files.map(({ path, size }) => {
+        const name = path.slice(path.lastIndexOf('/') + 1);
+        const url = `${ROMS_API}/file?game=${encodeURIComponent(game.id)}&path=${encodeURIComponent(path)}`;
+        let bytes: Promise<ArrayBuffer> | undefined;
+        const arrayBuffer = () => {
+            bytes ??= fetch(url).then((r) => {
+                if (!r.ok) throw new Error(`${path}: ${r.status}`);
+                return r.arrayBuffer();
+            });
+            return bytes;
+        };
+        return {
+            name,
+            webkitRelativePath: `${game.id}/${path}`,
+            size,
+            type: '',
+            lastModified: 0,
+            arrayBuffer,
+            text: async () => new TextDecoder().decode(await arrayBuffer()),
+            bytes: async () => new Uint8Array(await arrayBuffer()),
+        } as unknown as File;
+    });
+    const src = openSourceFolder(files);
+    src.name = game.label;
+    return src;
+}

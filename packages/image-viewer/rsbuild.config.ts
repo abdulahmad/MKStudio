@@ -1,5 +1,13 @@
+import { fileURLToPath } from 'node:url';
 import { defineConfig } from '@rsbuild/core';
 import { pluginReact } from '@rsbuild/plugin-react';
+// @ts-expect-error plain JS helper shared with tools/serve.mjs
+import { romsMiddleware } from '../../tools/roms-api.mjs';
+
+/** Your local roms/ folder (git-ignored), listed in MKStudio's Game menu. */
+const ROMS_DIR =
+    process.env.MKSTUDIO_ROMS ??
+    fileURLToPath(new URL('../../roms', import.meta.url));
 
 export default defineConfig({
     html: {
@@ -26,5 +34,12 @@ export default defineConfig({
     },
     server: {
         htmlFallback: false, // we don't use any routing, so let's 404 instead
+    },
+    dev: {
+        setupMiddlewares: [
+            (middlewares) => {
+                middlewares.unshift(romsMiddleware(ROMS_DIR));
+            },
+        ],
     },
 });
