@@ -273,13 +273,48 @@ export function loadRomSet(
             program = await read(entry.files[0]);
             gfx = await read(entry.files[1]);
         }
-        const mk1 = !!entry.mk1;
-        const found = scanForSprites(
-            program,
-            mk1 ? 0x0200_0000 : 0,
-            gfx.length * 8,
-            mk1,
-        );
+        // Header layout and graphics base: combined files say which; for chip
+        // sets the T unit runs both MK1's (no control word) and MK2's layout,
+        // so try each and keep the one where most headers draw something.
+        const tries: { mk1: boolean; start: number }[] =
+            entry.kind === 'combined'
+                ? [{ mk1: !!entry.mk1, start: entry.mk1 ? 0x0200_0000 : 0 }]
+                : entry.kind === 'tunit'
+                  ? [
+                        { mk1: false, start: 0 },
+                        { mk1: false, start: 0x0200_0000 },
+                        { mk1: true, start: 0 },
+                        { mk1: true, start: 0x0200_0000 },
+                    ]
+                  : [{ mk1: false, start: 0 }];
+        let found: Metadata[] = [];
+        let best = -1;
+        for (const t of tries) {
+            const hits = scanForSprites(
+                program,
+                t.start,
+                gfx.length * 8,
+                t.mk1,
+            );
+            const drawn = hits.filter((h) =>
+                decodeAsRaw(h, gfx)?.some((p) => p !== 0),
+            ).length;
+            if (drawn > best) {
+                best = drawn;
+                found = hits;
+                if (tries.length > 1)
+                    warnings.push(
+                        `Header layout: ${t.mk1 ? 'MK1 (no control word)' : 'MK2/MK3'}, graphics at ${t.start ? '0x02000000' : '0'}`,
+                    );
+            }
+        }
+        if (warnings.length > 1) {
+            // keep only the chosen layout's note
+            const notes = warnings.filter((w) => w.startsWith('Header layout'));
+            const rest = warnings.filter((w) => !w.startsWith('Header layout'));
+            warnings.length = 0;
+            warnings.push(...rest, ...notes.slice(-1));
+        }
         const sprites: Metadata[] = [];
         const paletteOf: (number | undefined)[] = [];
         let last: number | undefined;
