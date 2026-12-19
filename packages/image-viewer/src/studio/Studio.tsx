@@ -38,22 +38,28 @@ import {
 import {
     dirOf,
     fileName,
+    findRomSets,
+    type LoadedRomSet,
     loadBackground,
     loadImg,
     loadLod,
+    loadRomSet,
     openSourceFolder,
+    type RomSetEntry,
+    romSpriteImage,
     type SourceFolder,
 } from './source';
 import './studio.css';
 
 const MetaTarget = createContext<HTMLElement | null>(null);
 
-type Mode = 'images' | 'anims' | 'backgrounds' | 'lods';
+type Mode = 'images' | 'anims' | 'backgrounds' | 'roms' | 'lods';
 
 const MODES: { id: Mode; label: string; icon: string }[] = [
     { id: 'images', label: 'Images', icon: '▣' },
     { id: 'anims', label: 'Anims', icon: '▶' },
     { id: 'backgrounds', label: 'Backgrounds', icon: '▤' },
+    { id: 'roms', label: 'ROMs', icon: '◫' },
     { id: 'lods', label: 'Load files', icon: '≡' },
 ];
 
@@ -64,6 +70,7 @@ type Selection =
     | { kind: 'image'; file: string; index: number }
     | { kind: 'anim'; file: string; index: number; script: boolean }
     | { kind: 'background'; key: string }
+    | { kind: 'rom'; set: string; index: number }
     | { kind: 'lod'; file: string };
 
 export interface StudioProps {
@@ -80,6 +87,21 @@ export function Studio({ onClassic }: StudioProps) {
     const [libs, setLibs] = useState<Record<string, ImageLibrary>>({});
     const [about, setAbout] = useState(false);
     const [metaEl, setMetaEl] = useState<HTMLElement | null>(null);
+    const [roms, setRoms] = useState<Record<string, LoadedRomSet>>({});
+    const romSets = useMemo(
+        () => (source ? findRomSets(source) : []),
+        [source],
+    );
+    const ensureRom = useCallback(
+        async (id: string) => {
+            if (!source || roms[id]) return;
+            const entry = romSets.find((r) => r.id === id);
+            if (!entry) return;
+            const set = await loadRomSet(source, entry);
+            setRoms((prev) => ({ ...prev, [id]: set }));
+        },
+        [source, roms, romSets],
+    );
     const folderInput = useRef<HTMLInputElement>(null);
 
     const onFolder = useCallback((e: ChangeEvent<HTMLInputElement>) => {
@@ -87,6 +109,7 @@ export function Studio({ onClassic }: StudioProps) {
         const src = openSourceFolder(Array.from(e.target.files));
         setSource(src);
         setLibs({});
+        setRoms({});
         setOpen({});
         setSelection(undefined);
         e.target.value = '';
@@ -108,8 +131,9 @@ export function Studio({ onClassic }: StudioProps) {
         (path: string) => {
             setOpen((prev) => ({ ...prev, [path]: !prev[path] }));
             if (mode === 'images' || mode === 'anims') void ensureLib(path);
+            if (mode === 'roms' && !path.includes('#')) void ensureRom(path);
         },
-        [mode, ensureLib],
+        [mode, ensureLib, ensureRom],
     );
 
     const showImage = useCallback(
@@ -133,7 +157,7 @@ export function Studio({ onClassic }: StudioProps) {
     );
 
     const subtitle = source
-        ? `${source.name} · ${source.index.byKind.img.length} IMG · ${source.index.byKind.lod.length} LOD · ${source.index.backgrounds.length} backgrounds`
+        ? `${source.name} · ${source.index.byKind.img.length} IMG · ${source.index.byKind.lod.length} LOD · ${source.index.backgrounds.length} backgrounds · ${romSets.length} ROM sets`
         : 'Open a source folder to begin';
 
     return (
@@ -225,6 +249,8 @@ export function Studio({ onClassic }: StudioProps) {
                             query={query.trim().toUpperCase()}
                             open={open}
                             libs={libs}
+                            roms={roms}
+                            romSets={romSets}
                             selection={selection}
                             onToggle={toggleGroup}
                             onSelect={setSelection}
@@ -250,6 +276,7 @@ export function Studio({ onClassic }: StudioProps) {
                             source={source}
                             selection={selection}
                             libs={libs}
+                            roms={roms}
                             scale={scale}
                             setScale={setScale}
                             onSelect={setSelection}
@@ -278,6 +305,8 @@ interface CatalogProps {
     query: string;
     open: Record<string, boolean>;
     libs: Record<string, ImageLibrary>;
+    roms: Record<string, LoadedRomSet>;
+    romSets: RomSetEntry[];
     selection: Selection | undefined;
     onToggle: (path: string) => void;
     onSelect: (s: Selection) => void;
@@ -289,11 +318,61 @@ function Catalog({
     query,
     open,
     libs,
+    roms,
+    romSets,
     selection,
     onToggle,
     onSelect,
 }: CatalogProps) {
     const { index } = source;
+    if (mode === 'roms') {
+        if (romSets.length === 0) {
+            return (
+                <p className="empty-note">
+                    No ROM sets in this folder. MKStudio finds a set from its
+                    chip files (u54 and u63 for the program, u110 to u133 for
+                    graphics), or from combined .maincpu and .gfxrom files.
+                </p>
+            );
+        }
+        return (
+            <>
+                {romSets.map((r) => {
+                    const set = roms[r.id];
+                    const isOpen = open[r.id];
+                    return (
+                        <div key={r.id}>
+                            <button
+                                type="button"
+                                className="group-label is-toggle"
+                                onClick={() => onToggle(r.id)}
+                                title={r.files.join(', ')}
+                            >
+                                {isOpen ? '▾' : '▸'} {r.label}
+                                {set ? ` (${set.sprites.length})` : ''}
+                            </button>
+                            {isOpen && !set && (
+                                <p className="empty-note">
+                                    Reading chips and scanning for image
+                                    headers…
+                                </p>
+                            )}
+                            {isOpen && set && (
+                                <RomChunks
+                                    set={set}
+                                    query={query}
+                                    open={open}
+                                    selection={selection}
+                                    onToggle={onToggle}
+                                    onSelect={onSelect}
+                                />
+                            )}
+                        </div>
+                    );
+                })}
+            </>
+        );
+    }
     if (mode === 'backgrounds') {
         const items = index.backgrounds.filter(
             (b) => !query || b.key.includes(query),
@@ -513,6 +592,7 @@ interface StageProps {
     source: SourceFolder;
     selection: Selection;
     libs: Record<string, ImageLibrary>;
+    roms: Record<string, LoadedRomSet>;
     scale: number;
     setScale: (n: number) => void;
     onSelect: (s: Selection) => void;
@@ -539,6 +619,16 @@ function StageFor(props: StageProps) {
                 script={selection.script}
             />
         );
+    }
+    if (selection.kind === 'rom') {
+        const set = props.roms[selection.set];
+        if (!set)
+            return (
+                <div className="stage-wrap stage-empty">
+                    <p>Loading…</p>
+                </div>
+            );
+        return <RomStage {...props} set={set} index={selection.index} />;
     }
     if (selection.kind === 'background')
         return <BackgroundStage {...props} path={selection.key} />;
@@ -1322,5 +1412,217 @@ function About({ onClose }: { onClose: () => void }) {
                 </button>
             </div>
         </div>
+    );
+}
+
+const CHUNK = 200;
+
+function romName(set: LoadedRomSet, i: number) {
+    return hex(set.sprites[i].metaAddr, 6);
+}
+
+function RomChunks({
+    set,
+    query,
+    open,
+    selection,
+    onToggle,
+    onSelect,
+}: {
+    set: LoadedRomSet;
+    query: string;
+    open: Record<string, boolean>;
+    selection: Selection | undefined;
+    onToggle: (key: string) => void;
+    onSelect: (s: Selection) => void;
+}) {
+    const id = set.entry.id;
+    const chunks: ReactNode[] = [];
+    for (let c = 0; c * CHUNK < set.sprites.length; c++) {
+        const from = c * CHUNK;
+        const to = Math.min(set.sprites.length, from + CHUNK);
+        const key = `${id}#${c}`;
+        const items: ReactNode[] = [];
+        const selectedHere =
+            selection?.kind === 'rom' &&
+            selection.set === id &&
+            selection.index >= from &&
+            selection.index < to;
+        const isOpen = open[key] || selectedHere || query !== '';
+        if (isOpen) {
+            for (let i = from; i < to; i++) {
+                const name = romName(set, i);
+                if (query && !name.includes(query)) continue;
+                const m = set.sprites[i];
+                items.push(
+                    <Item
+                        key={name}
+                        name={name}
+                        sub={`${m.width}×${m.height} · ${m.bpp || 8} bpp${m.zcom ? ' · packed' : ''}`}
+                        current={
+                            selection?.kind === 'rom' &&
+                            selection.set === id &&
+                            selection.index === i
+                        }
+                        onClick={() =>
+                            onSelect({ kind: 'rom', set: id, index: i })
+                        }
+                    />,
+                );
+            }
+            if (query && items.length === 0) continue;
+        }
+        chunks.push(
+            <div key={key}>
+                <button
+                    type="button"
+                    className="group-label is-toggle is-sub"
+                    onClick={() => onToggle(key)}
+                >
+                    {isOpen ? '▾' : '▸'} Headers {from + 1}–{to}
+                </button>
+                {items}
+            </div>,
+        );
+    }
+    return <>{chunks}</>;
+}
+
+function placeRomSprite(set: LoadedRomSet, i: number): Placed | undefined {
+    const image = romSpriteImage(set, i);
+    if (!image) return undefined;
+    const m = set.sprites[i];
+    return { image, x: -m.xOffset, y: -m.yOffset };
+}
+
+function RomStage({
+    set,
+    index,
+    scale,
+    setScale,
+    onSelect,
+}: StageProps & { set: LoadedRomSet; index: number }) {
+    const [origin, setOrigin] = useState(true);
+    const placed = useMemo(() => placeRomSprite(set, index), [set, index]);
+    const bounds = useMemo(() => boundsOf(placed ? [placed] : []), [placed]);
+    const n = set.sprites.length;
+    const go = (i: number) =>
+        onSelect({ kind: 'rom', set: set.entry.id, index: (i + n) % n });
+    useKeys({
+        ArrowLeft: () => go(index - 1),
+        ArrowRight: () => go(index + 1),
+        '+': () => setScale(Math.min(8, scale + 1)),
+        '-': () => setScale(Math.max(1, scale - 1)),
+    });
+    const strip = useMemo(() => {
+        const from = Math.max(0, index - 6);
+        const to = Math.min(set.sprites.length, from + 14);
+        const out: { i: number; label: string; placed?: Placed }[] = [];
+        for (let i = from; i < to; i++)
+            out.push({
+                i,
+                label: romName(set, i),
+                placed: placeRomSprite(set, i),
+            });
+        return out;
+    }, [set, index]);
+    const m = set.sprites[index];
+    if (!m) return null;
+    const palette = set.paletteOf[index];
+    return (
+        <>
+            <StageCanvas
+                placed={placed}
+                bounds={bounds}
+                scale={scale}
+                origin={origin}
+                caption={
+                    <>
+                        <b>{romName(set, index)}</b> · {set.entry.label} ·
+                        header {index + 1} of {n}
+                        {placed ? '' : ' · could not decode'}
+                    </>
+                }
+            />
+            <div className="transport">
+                <button type="button" onClick={() => go(index - 1)}>
+                    Prev
+                </button>
+                <button type="button" onClick={() => go(index + 1)}>
+                    Next
+                </button>
+                <label className="check">
+                    <input
+                        type="checkbox"
+                        checked={origin}
+                        onChange={(e) => setOrigin(e.target.checked)}
+                    />{' '}
+                    Animation point
+                </label>
+            </div>
+            <Filmstrip
+                items={strip}
+                current={strip.findIndex((s) => s.i === index)}
+                onPick={(k) => go(strip[k].i)}
+            />
+            <Meta>
+                <section>
+                    <h2>Image header</h2>
+                    <Detail
+                        rows={[
+                            ['At', `${hex(m.metaAddr, 6)} in program`],
+                            ['Size', `${m.width}×${m.height}`],
+                            ['Anim point', `${m.xOffset}, ${m.yOffset}`],
+                            ['Graphics', `bit ${hex(m.pointer, 8)}`],
+                            ['Bits/pixel', m.bpp || 8],
+                            [
+                                'Packed',
+                                m.zcom
+                                    ? `yes · lead ×${1 << m.lmult} · trail ×${1 << m.tmult}`
+                                    : 'no',
+                            ],
+                            [
+                                'Palette',
+                                palette !== undefined
+                                    ? `${hex(palette, 6)} in program${m.paletteAddr ? '' : ' (from an earlier header)'}`
+                                    : 'none found',
+                            ],
+                        ]}
+                    />
+                </section>
+                <section className="about">
+                    <h2>How these are found</h2>
+                    <p>
+                        No LOD is needed. The program ROM is scanned for headers
+                        whose graphics address falls inside the graphics ROMs
+                        and whose size and animation point look sane
+                        (img-viewer&apos;s scanner), so a few entries can be
+                        false hits.
+                    </p>
+                </section>
+                <section>
+                    <h2>ROM set</h2>
+                    <Detail
+                        rows={[
+                            ['Files', set.entry.files.length],
+                            [
+                                'Program',
+                                `${(set.program.length / 1024) | 0} KB`,
+                            ],
+                            [
+                                'Graphics',
+                                `${(set.gfx.length / 1048576).toFixed(1)} MB`,
+                            ],
+                            ['Headers', n],
+                        ]}
+                    />
+                    {set.warnings.map((w) => (
+                        <p key={w} className="muted-note">
+                            {w}
+                        </p>
+                    ))}
+                </section>
+            </Meta>
+        </>
     );
 }

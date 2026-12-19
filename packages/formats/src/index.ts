@@ -6,4 +6,5 @@ export * from './img/parse-image';
 export * from './img/parse-image-header';
 export * from './irw';
 export * from './lod';
+export * from './rom';
 export { baseName, extOf, stemKey } from './text';

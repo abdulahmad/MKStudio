@@ -1,12 +1,15 @@
 import { describe, expect, it } from '@rstest/core';
 import {
+    assembleWolfSet,
     buildIrw,
+    chipPosition,
     decodeDmaControl,
     decodeHeader,
     encodeHeader,
     indexFolder,
     isIrw,
     lodImagesByLibrary,
+    looksLikeWolfSet,
     parseBdb,
     parseBdd,
     parseHeaderTable,
@@ -16,6 +19,8 @@ import {
     readImgLibrary,
     renderBackground,
     rgb555ToRgba,
+    WOLF_BANK_SIZE,
+    wolfChipRole,
 } from '../src/index';
 import { BDB_TEXT, LOD_TEXT, makeBdd, makeImg, TABLE_TEXT } from './fixtures';
 
@@ -253,5 +258,55 @@ describe('folder index', () => {
             'ART/SET1/FIELD.BDB',
         );
         expect(idx.resolve('C:\\NOWHERE\\MISSING.IMG')).toBeUndefined();
+    });
+});
+
+describe('Wolf unit ROM sets', () => {
+    const chip = (name: string, fill: number, size = 4) => ({
+        name,
+        bytes: Uint8Array.from({ length: size }, (_, i) => fill + i),
+    });
+
+    it('reads board positions from file names', () => {
+        expect(chipPosition('game_u54.bin')).toBe(54);
+        expect(chipPosition('x-u133.bin')).toBe(133);
+        expect(chipPosition('notes.txt')).toBeUndefined();
+        expect(wolfChipRole('a-u131.bin')).toEqual({
+            kind: 'gfx',
+            bank: 0,
+            lane: 2,
+        });
+        expect(wolfChipRole('a-u110.bin')).toEqual({
+            kind: 'gfx',
+            bank: 5,
+            lane: 3,
+        });
+    });
+
+    it('interleaves program and graphics chips', () => {
+        const chips = [
+            chip('p-u54.bin', 0x10),
+            chip('p-u63.bin', 0x20),
+            chip('g-u133.bin', 0xa0),
+            chip('g-u132.bin', 0xb0),
+            chip('g-u131.bin', 0xc0),
+            chip('g-u130.bin', 0xd0),
+            chip('g-u113.bin', 0x50, 2),
+        ];
+        expect(looksLikeWolfSet(chips.map((c) => c.name))).toBe(true);
+        const set = assembleWolfSet(chips);
+        expect([...set.program]).toEqual([
+            0x10, 0x20, 0x11, 0x21, 0x12, 0x22, 0x13, 0x23,
+        ]);
+        expect([...set.gfx.subarray(0, 8)]).toEqual([
+            0xa0, 0xb0, 0xc0, 0xd0, 0xa1, 0xb1, 0xc1, 0xd1,
+        ]);
+        expect(set.banks).toEqual([0, 5]);
+        expect(set.gfx.length).toBe(5 * WOLF_BANK_SIZE + 8);
+        expect(set.gfx[5 * WOLF_BANK_SIZE]).toBe(0x50); // u113 is lane 0
+        expect(set.gfx[5 * WOLF_BANK_SIZE + 3]).toBe(0); // u110 missing
+        expect(set.warnings.filter((w) => w.includes('bank 5'))).toHaveLength(
+            3,
+        );
     });
 });

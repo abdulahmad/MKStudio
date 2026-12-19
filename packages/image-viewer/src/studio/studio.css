@@ -184,7 +184,7 @@
 }
 .studio .modes {
     display: grid;
-    grid-template-columns: repeat(4, 1fr);
+    grid-template-columns: repeat(5, 1fr);
     gap: 6px;
     padding: 12px 12px 0;
 }
@@ -539,4 +539,10 @@
     .studio .meta-panel {
         display: none;
     }
+}
+.studio .group-label.is-sub {
+    margin-left: 12px;
+    letter-spacing: 0.08em;
+    font-size: 10px;
+    position: static;
 }

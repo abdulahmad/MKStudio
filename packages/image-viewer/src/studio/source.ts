@@ -3,6 +3,7 @@
  * by kind, and cached parses.
  */
 import {
+    assembleWolfSet,
     type BdbFile,
     type BddFile,
     type FolderEntry,
@@ -10,11 +11,21 @@ import {
     type ImageLibrary,
     indexFolder,
     type LodFile,
+    looksLikeWolfSet,
     parseBdb,
     parseBdd,
     parseLod,
     readImgLibrary,
+    wolfChipRole,
 } from '@mkstudio/formats';
+import { BufferPtr } from '@mkstudio/formats/img/BufferPtr';
+import { processPaletteInFormat } from '@mkstudio/formats/img/palettes';
+import { supportedRoms } from '../plugins/arcade-roms/RomInfo';
+import {
+    decodeAsRaw,
+    type Metadata,
+    scanForSprites,
+} from '../plugins/arcade-roms/roms';
 
 export interface SourceFolder {
     name: string;
@@ -107,4 +118,183 @@ export function dirOf(path: string): string {
 
 export function fileName(path: string): string {
     return path.slice(path.lastIndexOf('/') + 1);
+}
+
+/** A ROM set found in the folder: Wolf unit chips, or combined MKLK-style files. */
+export interface RomSetEntry {
+    id: string;
+    label: string;
+    kind: 'wolf' | 'combined';
+    files: string[];
+    mk1?: boolean;
+}
+
+export interface LoadedRomSet {
+    entry: RomSetEntry;
+    program: Uint8Array;
+    gfx: Uint8Array;
+    sprites: Metadata[];
+    /** Palette address in force for each sprite (the last one a header named). */
+    paletteOf: (number | undefined)[];
+    warnings: string[];
+}
+
+export function findRomSets(src: SourceFolder): RomSetEntry[] {
+    const byDir = new Map<string, string[]>();
+    for (const e of src.index.entries) {
+        const d = dirOf(e.path);
+        byDir.set(d, [...(byDir.get(d) ?? []), e.path]);
+    }
+    const out: RomSetEntry[] = [];
+    for (const [dir, paths] of byDir) {
+        const names = paths.map(fileName);
+        if (looksLikeWolfSet(names)) {
+            const files = paths.filter((p) => wolfChipRole(fileName(p)));
+            const prog =
+                files.find(
+                    (p) => wolfChipRole(fileName(p))?.kind === 'program',
+                ) ?? dir;
+            out.push({
+                id: `wolf:${dir}`,
+                label: `${dir || src.name} · ${fileName(prog)}`,
+                kind: 'wolf',
+                files,
+            });
+        }
+        for (const info of supportedRoms) {
+            const cpu = paths.find(
+                (p) => fileName(p).toLowerCase() === info.cpuFile,
+            );
+            const gfx = paths.find(
+                (p) => fileName(p).toLowerCase() === info.gfxFile,
+            );
+            if (cpu && gfx) {
+                out.push({
+                    id: `combined:${cpu}`,
+                    label: info.name,
+                    kind: 'combined',
+                    files: [cpu, gfx],
+                    mk1: info.mk1Mode,
+                });
+            }
+        }
+    }
+    return out;
+}
+
+export function loadRomSet(
+    src: SourceFolder,
+    entry: RomSetEntry,
+): Promise<LoadedRomSet> {
+    return cached(src, `rom:${entry.id}`, async () => {
+        const read = async (p: string) => {
+            const f = src.index.entries.find((e) => e.path === p);
+            if (!f) throw new Error(`missing ${p}`);
+            return new Uint8Array(await readBytes(src, f));
+        };
+        let program: Uint8Array;
+        let gfx: Uint8Array;
+        const warnings: string[] = [];
+        if (entry.kind === 'wolf') {
+            const chips = await Promise.all(
+                entry.files.map(async (p) => ({
+                    name: fileName(p),
+                    bytes: await read(p),
+                })),
+            );
+            const set = assembleWolfSet(chips);
+            program = set.program;
+            gfx = set.gfx;
+            warnings.push(...set.warnings);
+        } else {
+            program = await read(entry.files[0]);
+            gfx = await read(entry.files[1]);
+        }
+        const mk1 = !!entry.mk1;
+        const found = scanForSprites(
+            program,
+            mk1 ? 0x0200_0000 : 0,
+            gfx.length * 8,
+            mk1,
+        );
+        const sprites: Metadata[] = [];
+        const paletteOf: (number | undefined)[] = [];
+        let last: number | undefined;
+        for (const s of found) {
+            if (s.paletteAddr) last = s.paletteAddr;
+            // Like the classic viewer, drop hits that decode to nothing.
+            const pixels = decodeAsRaw(s, gfx);
+            if (!pixels || pixels.length === 0 || pixels.every((p) => p === 0))
+                continue;
+            sprites.push(s);
+            paletteOf.push(last);
+        }
+        if (found.length !== sprites.length) {
+            warnings.push(
+                `${found.length - sprites.length} of ${found.length} scanned headers decode to empty images and are hidden`,
+            );
+        }
+        return { entry, program, gfx, sprites, paletteOf, warnings };
+    });
+}
+
+const paletteCache = new WeakMap<
+    Uint8Array,
+    Map<number, [number, number, number, number][]>
+>();
+
+export function romPalette(
+    program: Uint8Array,
+    addr: number | undefined,
+): [number, number, number, number][] | undefined {
+    if (addr === undefined) return undefined;
+    let m = paletteCache.get(program);
+    if (!m) {
+        m = new Map();
+        paletteCache.set(program, m);
+    }
+    let p = m.get(addr);
+    if (!p) {
+        try {
+            const { rgb } = processPaletteInFormat(
+                new BufferPtr(program, addr),
+                '',
+                'XRGB1555',
+            );
+            p = rgb.length > 0 && rgb.length <= 256 ? rgb : [];
+        } catch {
+            p = [];
+        }
+        m.set(addr, p);
+    }
+    return p.length ? p : undefined;
+}
+
+/** Decodes one scanned ROM sprite to RGBA, or undefined if it cannot be read. */
+export function romSpriteImage(
+    set: LoadedRomSet,
+    index: number,
+): ImageData | undefined {
+    const meta = set.sprites[index];
+    const pixels = decodeAsRaw(meta, set.gfx);
+    if (!pixels || pixels.length === 0) return undefined;
+    const pal = romPalette(set.program, set.paletteOf[index]);
+    const rgba = new Uint8ClampedArray(meta.paddedWidth * meta.height * 4);
+    for (let i = 0; i < pixels.length && i * 4 < rgba.length; i++) {
+        const c = pixels[i];
+        if (c === 0) continue;
+        const e = pal?.[c];
+        if (e) {
+            rgba[i * 4] = e[0];
+            rgba[i * 4 + 1] = e[1];
+            rgba[i * 4 + 2] = e[2];
+        } else {
+            const v = (c * 4) & 0xff;
+            rgba[i * 4] = v;
+            rgba[i * 4 + 1] = v;
+            rgba[i * 4 + 2] = v;
+        }
+        rgba[i * 4 + 3] = 255;
+    }
+    return new ImageData(rgba, meta.paddedWidth, meta.height);
 }
