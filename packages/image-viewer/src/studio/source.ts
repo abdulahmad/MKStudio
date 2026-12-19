@@ -221,9 +221,28 @@ export function findRomSets(src: SourceFolder): RomSetEntry[] {
         byDir.set(d, [...(byDir.get(d) ?? []), e.path]);
     }
     const out: RomSetEntry[] = [];
+    // Folders with only program chips (e.g. WaveNet, which shipped on UMK3's
+    // graphics); paired below with the graphics of every full set found.
+    const programOnly: { dir: string; board: Board; files: string[] }[] = [];
     for (const [dir, paths] of byDir) {
         const names = paths.map(fileName);
         const board = detectBoard(names);
+        if (!board)
+            for (const b of ['wolf', 'tunit'] as const) {
+                const progs = paths.filter(
+                    (p) => chipRole(b, fileName(p))?.kind === 'program',
+                );
+                const lanes = new Set(
+                    progs.map(
+                        (p) =>
+                            (chipRole(b, fileName(p)) as { lane: number }).lane,
+                    ),
+                );
+                if (lanes.size === 2 && progs.length === 2) {
+                    programOnly.push({ dir, board: b, files: progs });
+                    break;
+                }
+            }
         if (board) {
             const files = paths.filter((p) => chipRole(board, fileName(p)));
             const prog =
@@ -253,6 +272,21 @@ export function findRomSets(src: SourceFolder): RomSetEntry[] {
                     mk1: info.mk1Mode,
                 });
             }
+        }
+    }
+    const fullSets = out.filter((e) => e.kind !== 'combined');
+    for (const po of programOnly) {
+        for (const donor of fullSets) {
+            if (donor.kind !== po.board) continue;
+            const gfx = donor.files.filter(
+                (p) => chipRole(po.board, fileName(p))?.kind === 'gfx',
+            );
+            out.push({
+                id: `${po.board}:${po.dir}+${donor.id}`,
+                label: `${po.dir || src.name} · ${fileName(po.files[0])} + graphics from ${dirOf(donor.files[0]) || src.name}`,
+                kind: po.board,
+                files: [...po.files, ...gfx],
+            });
         }
     }
     return out;
