@@ -225,9 +225,10 @@ function plausibleHeaders(
 
 /**
  * The palette each image is drawn with. Most headers name none: the game
- * draws a fighter's frames with the fighter's palette (MKGUYS.ASM's
- * character_palettes), and a later piece of a frame may name the fighter's
- * other colour set (Kano's B strips name KANOBLU_P), which is not used.
+ * draws a fighter's frames with the fighter's palette (from a per-fighter
+ * palette table in the program), and a later piece of a frame may name the
+ * fighter's other colour set (Kano's second strips name his alternate
+ * colours), which is not used.
  * So: a frame uses its first piece's palette, else the last one a frame's
  * first piece named in the same table, else the palette most of its
  * fighter's frames name. Effects between frames (the laser eye, the ice
@@ -257,7 +258,7 @@ function fighterPalettes(
     const fighter = new Map<string, number>();
     for (const [g, m] of votes)
         fighter.set(g, [...m].sort((x, y) => y[1] - x[1])[0][0]);
-    // A move's frames share a name stem (FREZBLST1A, FREZBLST2A…): a palette
+    // A move's frames share a name stem (a move's frames are numbered: name 1A, name 2A…): a palette
     // named in the stem carries on through it, and no further, so the ice
     // blast's palette stays off the frames after it.
     const stemOf = (i: number) =>
@@ -267,8 +268,8 @@ function fighterPalettes(
     let table: string | undefined;
     let lastFrame: number | undefined;
     let lastAny: number | undefined;
-    // The last one named anywhere: a table that names none (MK3's MKSZ2.TBL,
-    // Sub-Zero frozen) is drawn with what came before it, as the game did.
+    // The last one named anywhere: a table that names none (MK3's second Sub-Zero
+    // table, him frozen) is drawn with what came before it, as the game did.
     let prevAny: number | undefined;
     sprites.forEach((s, i) => {
         const t = names[i]?.file ?? clean[i]?.group;
@@ -322,7 +323,7 @@ function fighterPalettes(
 
 function groupRomSprites(names: (string | undefined)[]): RomGroup[] {
     // One group per table, even where two tables' images interleave in the
-    // ROM (UMK3's JAX.TBL and MKJAX.TBL); unnamed runs in chunks.
+    // ROM (two of UMK3's Jax tables); unnamed runs in chunks.
     const groups: RomGroup[] = [];
     const byName = new Map<string, RomGroup>();
     let i = 0;
