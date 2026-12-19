@@ -11,6 +11,7 @@ import {
     decodeHeader,
     detectBoard,
     encodeHeader,
+    findStrikeTable,
     headerPattern,
     indexFolder,
     isIrw,
@@ -593,5 +594,49 @@ describe('clean-room names', () => {
         expect(
             cleanSheetFor('DE875E52AB8820AD032C892472F3112071491A26')?.game,
         ).toBe('Mortal Kombat 3');
+    });
+});
+
+describe('strike tables', () => {
+    it('finds the table by its shape and reads the boxes', () => {
+        const p = new Uint8Array(4096);
+        const dv = new DataView(p.buffer);
+        const addr = (off: number) => 0xff800000 + off * 8;
+        // 8 fighter lists of 2 strikes each, the strikes right after each list.
+        const lists: number[] = [];
+        let o = 1024;
+        for (let f = 0; f < 8; f++) {
+            lists.push(o);
+            const s0 = o + 8;
+            dv.setUint32(o, addr(s0), true);
+            dv.setUint32(o + 4, addr(s0 + 16), true);
+            for (let k = 0; k < 2; k++) {
+                const at = s0 + k * 16;
+                for (const [i, v] of [
+                    80 + f,
+                    20,
+                    40 + k,
+                    30,
+                    1,
+                    2,
+                    3,
+                ].entries())
+                    dv.setInt16(at + i * 2, v, true);
+            }
+            o = s0 + 32;
+        }
+        // 13 entries; some fighters share a list, as the robots do.
+        const order = [0, 1, 2, 3, 4, 5, 6, 7, 7, 1, 2, 3, 0];
+        order.forEach((f, i) => dv.setUint32(64 + i * 4, addr(lists[f]), true));
+        const t = findStrikeTable(p);
+        expect(t?.offset).toBe(64);
+        expect(t?.fighters.length).toBe(13);
+        expect(t?.fighters[4].strikes[1]).toMatchObject({
+            index: 1,
+            x: 84,
+            y: 20,
+            width: 41,
+            height: 30,
+        });
     });
 });
