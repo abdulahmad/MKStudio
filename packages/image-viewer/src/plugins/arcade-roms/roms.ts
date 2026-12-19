@@ -47,7 +47,8 @@ function getMeta(
     const metaAddr = offset - 8;
     const width = dataView.getUint16(offset - 8, littleEndian);
     const paddedWidth = (width + 3) & ~0x3;
-    const height = (dataView.getUint16(offset - 6, littleEndian) + 3) & ~0x3;
+    // The real row count: rounding it up read rows of the next image as junk.
+    const height = dataView.getUint16(offset - 6, littleEndian);
     const xOffset = dataView.getInt16(offset - 4, littleEndian);
     const yOffset = dataView.getInt16(offset - 2, littleEndian);
 

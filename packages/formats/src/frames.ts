@@ -5,8 +5,8 @@
  * lists a frame as its pieces' header pointers ending in 0:
  *     .long  <piece A header>, <piece B header>, 0
  * Animations list frames the same way, so a run of header pointers is only
- * taken as one frame when its pieces tile (their boxes around the animation
- * point barely overlap). Frames in an animation sit on top of each other.
+ * taken as one frame when its pieces mostly sit side by side around the
+ * animation point. Frames in an animation sit on top of each other.
  */
 
 export interface PieceHeader {
@@ -29,8 +29,13 @@ export interface FrameLists {
 /** GSP bit address of byte 0 of the program ROM. */
 const PROGRAM_BASE = 0xff800000;
 
-/** Pieces tile when every pair overlaps by at most this many pixels in area. */
-const MAX_OVERLAP = 4 * 4;
+/**
+ * Pieces may overlap a little (an arm drawn over a torso strip), but frames of
+ * an animation sit almost on top of each other: a pair that shares more than
+ * this share of the larger one's area is not one frame (a small piece may sit
+ * wholly over a big one).
+ */
+const MAX_OVERLAP_SHARE = 0.5;
 
 function overlapArea(a: PieceHeader, b: PieceHeader): number {
     const ax = -a.xOffset;
@@ -45,7 +50,7 @@ function overlapArea(a: PieceHeader, b: PieceHeader): number {
 export function findFrameLists(
     program: Uint8Array,
     headers: PieceHeader[],
-    { maxPieces = 4 } = {},
+    { maxPieces = 6 } = {},
 ): FrameLists {
     const index = new Map<number, number>();
     headers.forEach((h, i) => {
@@ -78,7 +83,13 @@ export function findFrameLists(
             for (let b = a + 1; b < pieces.length && tiles; b++)
                 if (
                     overlapArea(headers[pieces[a]], headers[pieces[b]]) >
-                    MAX_OVERLAP
+                    MAX_OVERLAP_SHARE *
+                        Math.max(
+                            headers[pieces[a]].width *
+                                headers[pieces[a]].height,
+                            headers[pieces[b]].width *
+                                headers[pieces[b]].height,
+                        )
                 )
                     tiles = false;
         if (!tiles) continue;
