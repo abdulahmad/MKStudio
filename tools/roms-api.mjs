@@ -22,6 +22,17 @@ export const GAME_LABELS = {
     'mkt-n64': 'MK Trilogy (N64)',
     'mkt-pc': 'MK Trilogy (PC)',
     'mkt-ps1': 'MK Trilogy (PS1)',
+    // Other Midway games whose art (IMG/BDB/LOD) MKStudio also reads.
+    narc: 'NARC (art source)',
+    smashtv: 'Smash TV (art source)',
+    trog: 'Trog (art source)',
+    'total-carnage': 'Total Carnage (art source)',
+    'nba-jam': 'NBA Jam (art source)',
+    'nba-jam-te': 'NBA Jam Tournament Edition (art source)',
+    'nba-hangtime': 'NBA Hangtime (art source)',
+    'revolution-x': 'Revolution X (art source)',
+    'wwf-wrestlemania': 'WWF WrestleMania (art source)',
+    'open-ice': 'NHL Open Ice (art source)',
 };
 const ORDER = Object.keys(GAME_LABELS);
 
