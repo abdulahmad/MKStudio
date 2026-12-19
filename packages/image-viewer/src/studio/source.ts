@@ -172,6 +172,48 @@ export interface RomGroup {
 
 const ROM_CHUNK = 200;
 
+/** GSP bit address of byte 0 of the program ROM. */
+const PROGRAM_BASE = 0xff800000;
+
+/**
+ * The header scan takes any bytes that look like a header, so code and data
+ * turn up as junk pictures. Real headers sit on a word boundary, have a DMA
+ * control word with only the image bits set (MK2 layout and later), and are
+ * either pointed to from somewhere in the program or sit in a table next to
+ * another header (14 bytes apart, or 18 with a palette; MK1's are 12 or 16).
+ */
+function plausibleHeaders(
+    program: Uint8Array,
+    found: Metadata[],
+    mk1: boolean,
+): Set<Metadata> {
+    const dv = new DataView(
+        program.buffer,
+        program.byteOffset,
+        program.byteLength,
+    );
+    const shaped = found.filter(
+        (s) =>
+            s.metaAddr % 2 === 0 &&
+            (mk1 ||
+                (s.metaAddr + 14 <= program.length &&
+                    (dv.getUint16(s.metaAddr + 12, true) & 0x807f) === 0)),
+    );
+    const pointers = new Set<number>();
+    for (let o = 0; o + 4 <= program.length; o += 2)
+        pointers.add(dv.getUint32(o, true));
+    const at = new Set(shaped.map((s) => s.metaAddr));
+    return new Set(
+        shaped.filter(
+            (s) =>
+                pointers.has(PROGRAM_BASE + s.metaAddr * 8) ||
+                (mk1 ? [12, 16, -12, -16] : [14, 18, -14, -18]).some((d) =>
+                    at.has(s.metaAddr + d),
+                ),
+        ),
+    );
+}
+
 function groupRomSprites(names: (string | undefined)[]): RomGroup[] {
     const groups: RomGroup[] = [];
     let i = 0;
@@ -203,12 +245,17 @@ async function nameRomSprites(
 ): Promise<(FoundName | undefined)[]> {
     const tables = src.index.byKind.table;
     if (tables.length === 0) return sprites.map(() => undefined);
-    const texts = await Promise.all(
-        tables.map(async (t) => ({
-            file: t.path,
-            text: latin1(new Uint8Array(await readBytes(src, t))),
-        })),
-    );
+    // A few at a time: hundreds of requests at once can fail in the browser.
+    const texts: { file: string; text: string }[] = [];
+    for (let i = 0; i < tables.length; i += 8)
+        texts.push(
+            ...(await Promise.all(
+                tables.slice(i, i + 8).map(async (t) => ({
+                    file: t.path,
+                    text: latin1(new Uint8Array(await readBytes(src, t))),
+                })),
+            )),
+        );
     const located = locateTables(program, texts);
     const names = sprites.map((s) => located.names.get(s.metaAddr));
     const named = names.filter(Boolean).length;
@@ -367,8 +414,10 @@ export function loadRomSet(
             );
         const sprites: Metadata[] = [];
         const paletteOf: (number | undefined)[] = [];
+        const plausible = plausibleHeaders(program, found, chosen.mk1);
         let last: number | undefined;
         for (const s of found) {
+            if (!plausible.has(s)) continue;
             if (s.paletteAddr) last = s.paletteAddr;
             // Like the classic viewer, drop hits that decode to nothing.
             const pixels = decodeAsRaw(s, gfx);
@@ -379,7 +428,7 @@ export function loadRomSet(
         }
         if (found.length !== sprites.length) {
             warnings.push(
-                `${found.length - sprites.length} of ${found.length} scanned headers decode to empty images and are hidden`,
+                `${found.length - sprites.length} of ${found.length} scanned headers are hidden: ${found.length - plausible.size} don't look like real headers (not on a word boundary, odd control word, or nothing points to them), the rest decode to empty images`,
             );
         }
         const names = await nameRomSprites(src, program, sprites, warnings);
@@ -560,6 +609,16 @@ function rangeReader(file: File) {
         new Uint8Array(await file.slice(offset, offset + length).arrayBuffer());
 }
 
+const WHOLE_ZIP_LIMIT = 128 * 1024 * 1024;
+
+function wholeReader(file: File) {
+    let all: Promise<Uint8Array> | undefined;
+    return async (offset: number, length: number) => {
+        all ??= file.arrayBuffer().then((b) => new Uint8Array(b));
+        return (await all).subarray(offset, offset + length);
+    };
+}
+
 const DISC_EXT = /\.(iso|bin|img)$/i;
 /** Smaller .bin/.img files are ROM chips, not discs. */
 const MIN_DISC_SIZE = 4 * 1024 * 1024;
@@ -662,7 +721,13 @@ export async function expandDiscs(
     for (const [p, file] of all) {
         if (!/\.zip$/i.test(p)) continue;
         try {
-            const read = rangeReader(file);
+            // A zip is read whole once when it's small enough: its entries
+            // would otherwise cost two range requests each (hundreds for a
+            // source archive full of tables), which stalled loading.
+            const read =
+                file.size <= WHOLE_ZIP_LIMIT
+                    ? wholeReader(file)
+                    : rangeReader(file);
             const entries = await listZip(read, file.size);
             const root = p.replace(/\.zip$/i, '');
             for (const e of entries) {
