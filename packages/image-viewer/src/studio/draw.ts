@@ -200,3 +200,32 @@ export function drawThumb(
         dh,
     );
 }
+
+/** Joins pictures placed around one origin into one (later pieces on top). */
+export function mergePlaced(items: Placed[]): Placed | undefined {
+    if (items.length <= 1) return items[0];
+    const b = {
+        left: Math.min(...items.map((p) => p.x)),
+        top: Math.min(...items.map((p) => p.y)),
+        right: Math.max(...items.map((p) => p.x + p.image.width)),
+        bottom: Math.max(...items.map((p) => p.y + p.image.height)),
+    };
+    const w = b.right - b.left;
+    const h = b.bottom - b.top;
+    const out = new ImageData(w, h);
+    for (const p of items) {
+        const src = p.image.data;
+        const dx = p.x - b.left;
+        const dy = p.y - b.top;
+        for (let y = 0; y < p.image.height; y++)
+            for (let x = 0; x < p.image.width; x++) {
+                const s = (y * p.image.width + x) * 4;
+                if (src[s + 3] === 0) continue;
+                out.data.set(
+                    src.subarray(s, s + 4),
+                    ((y + dy) * w + x + dx) * 4,
+                );
+            }
+    }
+    return { image: out, x: b.left, y: b.top };
+}

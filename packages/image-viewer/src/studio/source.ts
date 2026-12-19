@@ -17,6 +17,8 @@ import {
     type FolderEntry,
     type FolderIndex,
     type FoundName,
+    type FrameLists,
+    findFrameLists,
     type ImageLibrary,
     indexFolder,
     type LodFile,
@@ -157,6 +159,8 @@ export interface LoadedRomSet {
     cleanSheet?: CleanSheet;
     /** List groups: by the user's table files, else clean-room groups, else runs. */
     groups: RomGroup[];
+    /** Multi-piece frames the program lists (pieces by sprite index). */
+    frames: FrameLists;
     warnings: string[];
 }
 
@@ -406,6 +410,16 @@ export function loadRomSet(
             clean,
             cleanSheet,
             groups,
+            frames: findFrameLists(
+                program,
+                sprites.map((m) => ({
+                    offset: m.metaAddr,
+                    width: m.width,
+                    height: m.height,
+                    xOffset: m.xOffset,
+                    yOffset: m.yOffset,
+                })),
+            ),
             warnings,
         };
     });
