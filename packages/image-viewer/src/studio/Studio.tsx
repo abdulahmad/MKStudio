@@ -37,7 +37,9 @@ import {
 } from './draw';
 import { PortStage, type PortsIndex, scanPorts } from './ports';
 import {
+    type DiscReport,
     dirOf,
+    expandDiscs,
     fetchLocalGames,
     fileName,
     findRomSets,
@@ -128,6 +130,8 @@ export function Studio({ onClassic }: StudioProps) {
     }, [mode, source, ports, romSets]);
     const folderInput = useRef<HTMLInputElement>(null);
 
+    const [discs, setDiscs] = useState<DiscReport[]>([]);
+    const sourceToken = useRef(0);
     const applySource = useCallback((src: SourceFolder) => {
         setSource(src);
         setLibs({});
@@ -135,6 +139,17 @@ export function Studio({ onClassic }: StudioProps) {
         setPorts(undefined);
         setOpen({});
         setSelection(undefined);
+        setDiscs([]);
+        // Then open any CD images in it and add their files.
+        const token = ++sourceToken.current;
+        void expandDiscs(src).then((r) => {
+            if (token !== sourceToken.current) return;
+            setDiscs(r.discs);
+            if (r.src !== src) {
+                setSource(r.src);
+                setPorts(undefined);
+            }
+        });
     }, []);
 
     const onFolder = useCallback(
@@ -216,7 +231,7 @@ export function Studio({ onClassic }: StudioProps) {
     );
 
     const subtitle = source
-        ? `${source.name} · ${source.index.byKind.img.length} IMG · ${source.index.byKind.lod.length} LOD · ${source.index.backgrounds.length} backgrounds · ${romSets.length} ROM sets`
+        ? `${source.name} · ${source.index.byKind.img.length} IMG · ${source.index.byKind.lod.length} LOD · ${source.index.backgrounds.length} backgrounds · ${romSets.length} ROM sets${discs.length ? ` · ${discs.map((d) => (d.error ? `${fileName(d.path)}: unreadable` : `${fileName(d.path)} (${d.files} files)`)).join(', ')}` : ''}`
         : 'Open a source folder to begin';
 
     return (

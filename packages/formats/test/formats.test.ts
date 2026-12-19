@@ -4,6 +4,7 @@ import {
     assembleWolfSet,
     buildIrw,
     chipPosition,
+    Disc,
     decodeDmaControl,
     decodeHeader,
     detectBoard,
@@ -16,6 +17,7 @@ import {
     looksLikeWolfSet,
     parseBdb,
     parseBdd,
+    parseCue,
     parseHeaderTable,
     parseIhdr,
     parseIrw,
@@ -23,6 +25,7 @@ import {
     readImgLibrary,
     renderBackground,
     rgb555ToRgba,
+    sniffSectorFormat,
     tunitChipRole,
     WOLF_BANK_SIZE,
     wolfChipRole,
@@ -378,4 +381,91 @@ describe('names from image header tables', () => {
         expect(r.missing).toEqual(['BOX.TBL']);
         expect(r.names.size).toBe(0);
     });
+});
+
+function makeIso(): Uint8Array {
+    const iso = new Uint8Array(21 * 2048);
+    const rec = (
+        at: number,
+        lba: number,
+        size: number,
+        flags: number,
+        name: number[],
+    ) => {
+        const len = 33 + name.length + ((33 + name.length) % 2);
+        iso[at] = len;
+        new DataView(iso.buffer).setUint32(at + 2, lba, true);
+        new DataView(iso.buffer).setUint32(at + 10, size, true);
+        iso[at + 25] = flags;
+        iso[at + 32] = name.length;
+        iso.set(name, at + 33);
+        return len;
+    };
+    const pvd = 16 * 2048;
+    iso.set([1, 0x43, 0x44, 0x30, 0x30, 0x31, 1], pvd);
+    rec(pvd + 156, 18, 2048, 2, [0]);
+    let p = 18 * 2048;
+    p += rec(p, 18, 2048, 2, [0]);
+    p += rec(p, 18, 2048, 2, [1]);
+    p += rec(
+        p,
+        20,
+        2048,
+        2,
+        [...'ART'].map((c) => c.charCodeAt(0)),
+    );
+    p = 20 * 2048;
+    p += rec(p, 20, 2048, 2, [0]);
+    p += rec(p, 18, 2048, 2, [1]);
+    rec(
+        p,
+        19,
+        5,
+        0,
+        [...'FILE.DAT;1'].map((c) => c.charCodeAt(0)),
+    );
+    iso.set(
+        [...'HELLO'].map((c) => c.charCodeAt(0)),
+        19 * 2048,
+    );
+    return iso;
+}
+
+function toRaw(iso: Uint8Array, size: number, data: number): Uint8Array {
+    const n = iso.length / 2048;
+    const raw = new Uint8Array(n * size);
+    for (let s = 0; s < n; s++)
+        raw.set(iso.subarray(s * 2048, (s + 1) * 2048), s * size + data);
+    return raw;
+}
+
+describe('disc images', () => {
+    it('parses a cue sheet', () => {
+        const t = parseCue(
+            'FILE "Game (Track 01).bin" BINARY\n  TRACK 01 MODE2/2352\n    INDEX 01 00:00:00\nFILE "Game (Track 02).bin" BINARY\n  TRACK 02 AUDIO\n    INDEX 00 00:00:00\n    INDEX 01 00:02:00\n',
+        );
+        expect(t.map((x) => [x.file, x.type, x.start])).toEqual([
+            ['Game (Track 01).bin', 'MODE2/2352', 0],
+            ['Game (Track 02).bin', 'AUDIO', 150],
+        ]);
+    });
+    for (const [label, size, data] of [
+        ['iso', 2048, 0],
+        ['mode 2 raw', 2352, 24],
+        ['mode 1 raw', 2352, 16],
+    ] as const) {
+        it(`lists and reads files (${label})`, async () => {
+            const img =
+                size === 2048 ? makeIso() : toRaw(makeIso(), size, data);
+            const read = async (o: number, n: number) => img.slice(o, o + n);
+            const fmt = await sniffSectorFormat(read, img.length);
+            expect(fmt).toEqual({ size, data });
+            const disc = new Disc(read, fmt as { size: number; data: number });
+            const files = await disc.list();
+            expect(files).toEqual([{ path: 'ART/FILE.DAT', lba: 19, size: 5 }]);
+            expect(
+                new TextDecoder().decode(await disc.readFile(files[0])),
+            ).toBe('HELLO');
+        });
+    }
 });

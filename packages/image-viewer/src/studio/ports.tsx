@@ -3,6 +3,7 @@
  * and DCS sound, shown with the readers the upstream img-viewer already has.
  * The folder is only scanned for these when the tab is first opened.
  */
+import { parseCue } from '@mkstudio/formats';
 import { Component, type ReactNode, useEffect, useState } from 'react';
 import {
     type CategorizedFiles,
@@ -87,12 +88,24 @@ export async function scanPorts(
             warnings.push(`${group}: ${String(e)}`);
         }
     }
-    for (const path of src.files.keys()) {
+    // Track files named by a cue sheet are disc images, opened as folders.
+    const tracks = new Set<string>();
+    for (const [path, file] of src.files) {
+        if (!/\.cue$/i.test(path)) continue;
+        const dir = path.slice(0, path.lastIndexOf('/') + 1);
+        for (const t of parseCue(await file.text()))
+            tracks.add((dir + t.file.replace(/\\/g, '/')).toLowerCase());
+    }
+    for (const [path, file] of src.files) {
+        if (tracks.has(path.toLowerCase())) continue;
+        // Large .bin files are disc images (opened as folders), not sprite files.
+        if (file.size > 4 * 1024 * 1024 && /\.bin$/i.test(path)) continue;
         if (isMktPcFile(path, romFiles))
             entries.push({
                 id: `mktpc:${path}`,
                 kind: 'mktpc',
-                group: 'MKT PC',
+                // MKT PC and PS1 share the .dat format; group by top folder or disc.
+                group: `MKT .dat · ${path.includes('/') ? path.slice(0, path.indexOf('/')) : src.name}`,
                 label: path,
                 path,
             });

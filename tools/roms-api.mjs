@@ -113,6 +113,29 @@ export function romsMiddleware(romsDir) {
                 return;
             }
             res.setHeader('Content-Type', 'application/octet-stream');
+            res.setHeader('Accept-Ranges', 'bytes');
+            const range = /^bytes=(\d+)-(\d*)$/.exec(req.headers.range ?? '');
+            if (range) {
+                const start = Number(range[1]);
+                const end = Math.min(
+                    range[2] ? Number(range[2]) : st.size - 1,
+                    st.size - 1,
+                );
+                if (start > end) {
+                    res.statusCode = 416;
+                    res.setHeader('Content-Range', `bytes */${st.size}`);
+                    res.end();
+                    return;
+                }
+                res.statusCode = 206;
+                res.setHeader(
+                    'Content-Range',
+                    `bytes ${start}-${end}/${st.size}`,
+                );
+                res.setHeader('Content-Length', String(end - start + 1));
+                createReadStream(full, { start, end }).pipe(res);
+                return;
+            }
             res.setHeader('Content-Length', String(st.size));
             createReadStream(full).pipe(res);
             return;

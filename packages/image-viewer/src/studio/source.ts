@@ -8,6 +8,7 @@ import {
     type BddFile,
     type Board,
     chipRole,
+    Disc,
     detectBoard,
     type FolderEntry,
     type FolderIndex,
@@ -19,8 +20,11 @@ import {
     locateTables,
     parseBdb,
     parseBdd,
+    parseCue,
     parseLod,
     readImgLibrary,
+    sectorFormatOf,
+    sniffSectorFormat,
 } from '@mkstudio/formats';
 import { BufferPtr } from '@mkstudio/formats/img/BufferPtr';
 import { processPaletteInFormat } from '@mkstudio/formats/img/palettes';
@@ -456,9 +460,139 @@ export function openLocalGame(game: LocalGame): SourceFolder {
             arrayBuffer,
             text: async () => new TextDecoder().decode(await arrayBuffer()),
             bytes: async () => new Uint8Array(await arrayBuffer()),
+            // Disc images are read a range at a time.
+            slice: (start = 0, end = size) => ({
+                arrayBuffer: async () => {
+                    if (end <= start) return new ArrayBuffer(0);
+                    const r = await fetch(url, {
+                        headers: { Range: `bytes=${start}-${end - 1}` },
+                    });
+                    if (!r.ok) throw new Error(`${path}: ${r.status}`);
+                    const buf = await r.arrayBuffer();
+                    // A server without ranges sends the whole file.
+                    return r.status === 206 ? buf : buf.slice(start, end);
+                },
+            }),
         } as unknown as File;
     });
     const src = openSourceFolder(files);
     src.name = game.label;
     return src;
+}
+
+/** Reads a byte range of a picked or served file without reading all of it. */
+function rangeReader(file: File) {
+    return async (offset: number, length: number) =>
+        new Uint8Array(await file.slice(offset, offset + length).arrayBuffer());
+}
+
+const DISC_EXT = /\.(iso|bin|img)$/i;
+/** Smaller .bin/.img files are ROM chips, not discs. */
+const MIN_DISC_SIZE = 4 * 1024 * 1024;
+
+function virtualFile(
+    path: string,
+    size: number,
+    read: () => Promise<Uint8Array>,
+): File {
+    let bytes: Promise<ArrayBuffer> | undefined;
+    const arrayBuffer = () => {
+        bytes ??= read().then((b) => b.slice().buffer as ArrayBuffer);
+        return bytes;
+    };
+    return {
+        name: path.slice(path.lastIndexOf('/') + 1),
+        webkitRelativePath: `disc/${path}`,
+        size,
+        type: '',
+        lastModified: 0,
+        arrayBuffer,
+        text: async () => new TextDecoder().decode(await arrayBuffer()),
+        bytes: async () => new Uint8Array(await arrayBuffer()),
+        slice: (a = 0, b = size) => ({
+            arrayBuffer: async () => (await arrayBuffer()).slice(a, b),
+        }),
+    } as unknown as File;
+}
+
+export interface DiscReport {
+    path: string;
+    files: number;
+    error?: string;
+}
+
+/**
+ * Adds the files inside CD images (.cue with its first data track, or a
+ * lone .iso/.bin/.img) to the folder, under <image folder>/<image name>/.
+ */
+export async function expandDiscs(
+    src: SourceFolder,
+): Promise<{ src: SourceFolder; discs: DiscReport[] }> {
+    const discs: DiscReport[] = [];
+    const added = new Map<string, File>();
+    const used = new Set<string>();
+    const paths = [...src.files.keys()];
+    const lower = new Map(paths.map((p) => [p.toLowerCase(), p]));
+    const mount = async (
+        imagePath: string,
+        label: string,
+        format: ReturnType<typeof sectorFormatOf>,
+        base: number,
+    ) => {
+        const file = src.files.get(imagePath);
+        if (!file) return;
+        try {
+            const read = rangeReader(file);
+            const fmt = format ?? (await sniffSectorFormat(read, file.size));
+            if (!fmt) return;
+            const disc = new Disc(read, fmt, base);
+            const list = await disc.list();
+            const root = `${label.replace(/\.[^./]*$/, '')}`;
+            for (const f of list) {
+                const p = `${root}/${f.path}`;
+                added.set(
+                    p,
+                    virtualFile(p, f.size, () => disc.readFile(f)),
+                );
+            }
+            discs.push({ path: label, files: list.length });
+        } catch (e) {
+            discs.push({ path: label, files: 0, error: String(e) });
+        }
+    };
+    for (const p of paths) {
+        if (!/\.cue$/i.test(p)) continue;
+        const text = new TextDecoder().decode(
+            await src.files.get(p)?.arrayBuffer(),
+        );
+        const dir = dirOf(p);
+        const data = parseCue(text).find((t) => sectorFormatOf(t.type));
+        for (const t of parseCue(text)) {
+            const tp = (dir ? `${dir}/` : '') + t.file.replace(/\\/g, '/');
+            const real = lower.get(tp.toLowerCase());
+            if (real) used.add(real);
+        }
+        if (!data) continue;
+        const tp = (dir ? `${dir}/` : '') + data.file.replace(/\\/g, '/');
+        const real = lower.get(tp.toLowerCase());
+        if (real) await mount(real, p, sectorFormatOf(data.type), data.start);
+    }
+    for (const p of paths) {
+        if (used.has(p) || !DISC_EXT.test(p)) continue;
+        const f = src.files.get(p);
+        if (!f || f.size < MIN_DISC_SIZE) continue;
+        await mount(p, p, undefined, 0);
+    }
+    if (added.size === 0) return { src, discs };
+    const files = new Map(src.files);
+    for (const [p, f] of added) files.set(p, f);
+    return {
+        src: {
+            ...src,
+            files,
+            index: indexFolder([...files.keys()]),
+            cache: new Map(),
+        },
+        discs,
+    };
 }
