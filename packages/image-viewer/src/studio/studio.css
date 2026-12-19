@@ -184,7 +184,7 @@
 }
 .studio .modes {
     display: grid;
-    grid-template-columns: repeat(5, 1fr);
+    grid-template-columns: repeat(3, 1fr);
     gap: 6px;
     padding: 12px 12px 0;
 }
@@ -545,4 +545,44 @@
     letter-spacing: 0.08em;
     font-size: 10px;
     position: static;
+}
+
+/* Ports & sound: the upstream readers, embedded on a light panel. */
+.studio .port-title {
+    margin: 0;
+    font-size: 13px;
+    color: var(--muted);
+}
+.studio .port-title b {
+    font-family: var(--mono);
+    font-weight: 600;
+    color: var(--text);
+}
+.studio .classic-embed {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+    border-radius: 18px;
+    padding: 12px;
+    background: #f4f4f2;
+    color: #1d1f22;
+    box-shadow: var(--shadow);
+}
+.studio .classic-embed button,
+.studio .classic-embed select,
+.studio .classic-embed input {
+    color: inherit;
+}
+.studio .classic-error {
+    color: #9a3a00;
+}
+.studio .classic-sidebar {
+    font-size: 12px;
+}
+.studio .classic-sidebar button {
+    background: var(--raise);
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    padding: 3px 8px;
+    margin: 2px;
 }

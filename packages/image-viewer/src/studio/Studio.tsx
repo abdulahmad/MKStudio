@@ -35,6 +35,7 @@ import {
     placeFrame,
     placeImage,
 } from './draw';
+import { PortStage, type PortsIndex, scanPorts } from './ports';
 import {
     dirOf,
     fileName,
@@ -53,15 +54,19 @@ import './studio.css';
 
 const MetaTarget = createContext<HTMLElement | null>(null);
 
-type Mode = 'images' | 'anims' | 'backgrounds' | 'roms' | 'lods';
+type Mode = 'images' | 'anims' | 'backgrounds' | 'roms' | 'ports' | 'lods';
 
 const MODES: { id: Mode; label: string; icon: string }[] = [
     { id: 'images', label: 'Images', icon: '▣' },
     { id: 'anims', label: 'Anims', icon: '▶' },
     { id: 'backgrounds', label: 'Backgrounds', icon: '▤' },
     { id: 'roms', label: 'ROMs', icon: '◫' },
+    { id: 'ports', label: 'Ports & sound', icon: '♪' },
     { id: 'lods', label: 'Load files', icon: '≡' },
 ];
+
+/** Longest list shown per group in Ports & sound; search narrows it. */
+const PORT_LIST_MAX = 500;
 
 /** Ticks per second for playback. The hardware runs near this; adjustable. */
 const DEFAULT_TICK_HZ = 54.7;
@@ -71,7 +76,8 @@ type Selection =
     | { kind: 'anim'; file: string; index: number; script: boolean }
     | { kind: 'background'; key: string }
     | { kind: 'rom'; set: string; index: number }
-    | { kind: 'lod'; file: string };
+    | { kind: 'lod'; file: string }
+    | { kind: 'port'; id: string };
 
 export interface StudioProps {
     onClassic: () => void;
@@ -102,6 +108,18 @@ export function Studio({ onClassic }: StudioProps) {
         },
         [source, roms, romSets],
     );
+    const [ports, setPorts] = useState<PortsIndex>();
+    useEffect(() => {
+        if (mode !== 'ports' || !source || ports) return;
+        const romFiles = new Set(romSets.flatMap((r) => r.files));
+        let live = true;
+        void scanPorts(source, romFiles).then((p) => {
+            if (live) setPorts(p);
+        });
+        return () => {
+            live = false;
+        };
+    }, [mode, source, ports, romSets]);
     const folderInput = useRef<HTMLInputElement>(null);
 
     const onFolder = useCallback((e: ChangeEvent<HTMLInputElement>) => {
@@ -110,6 +128,7 @@ export function Studio({ onClassic }: StudioProps) {
         setSource(src);
         setLibs({});
         setRoms({});
+        setPorts(undefined);
         setOpen({});
         setSelection(undefined);
         e.target.value = '';
@@ -251,6 +270,7 @@ export function Studio({ onClassic }: StudioProps) {
                             libs={libs}
                             roms={roms}
                             romSets={romSets}
+                            ports={ports}
                             selection={selection}
                             onToggle={toggleGroup}
                             onSelect={setSelection}
@@ -277,6 +297,7 @@ export function Studio({ onClassic }: StudioProps) {
                             selection={selection}
                             libs={libs}
                             roms={roms}
+                            ports={ports}
                             scale={scale}
                             setScale={setScale}
                             onSelect={setSelection}
@@ -307,6 +328,7 @@ interface CatalogProps {
     libs: Record<string, ImageLibrary>;
     roms: Record<string, LoadedRomSet>;
     romSets: RomSetEntry[];
+    ports: PortsIndex | undefined;
     selection: Selection | undefined;
     onToggle: (path: string) => void;
     onSelect: (s: Selection) => void;
@@ -320,11 +342,70 @@ function Catalog({
     libs,
     roms,
     romSets,
+    ports,
     selection,
     onToggle,
     onSelect,
 }: CatalogProps) {
     const { index } = source;
+    if (mode === 'ports') {
+        if (!ports)
+            return <p className="empty-note">Looking for port files…</p>;
+        const list = ports.entries.filter(
+            (e) => !query || e.label.toUpperCase().includes(query),
+        );
+        if (list.length === 0)
+            return (
+                <p className="empty-note">
+                    No port or sound files here. This tab reads DCS sound ROMs
+                    (.u2, u2.rom, su2.l1, .bnk, .snd4), the MKT N64 ROM, MKT PC
+                    .DAT files, MKT N64 art source (.att), UMK3 iOS and MK
+                    Advance.
+                </p>
+            );
+        const groups = new Map<string, typeof list>();
+        for (const e of list) {
+            const g = groups.get(e.group) ?? [];
+            g.push(e);
+            groups.set(e.group, g);
+        }
+        return (
+            <>
+                {[...groups].map(([group, items]) => (
+                    <div key={group}>
+                        <p className="group-label">
+                            {group} ({items.length})
+                        </p>
+                        {items.slice(0, PORT_LIST_MAX).map((e) => (
+                            <Item
+                                key={e.id}
+                                name={fileName(e.label)}
+                                sub={dirOf(e.label) || undefined}
+                                current={
+                                    selection?.kind === 'port' &&
+                                    selection.id === e.id
+                                }
+                                onClick={() =>
+                                    onSelect({ kind: 'port', id: e.id })
+                                }
+                            />
+                        ))}
+                        {items.length > PORT_LIST_MAX && (
+                            <p className="empty-note">
+                                {items.length - PORT_LIST_MAX} more: search to
+                                narrow the list.
+                            </p>
+                        )}
+                    </div>
+                ))}
+                {ports.warnings.map((w) => (
+                    <p key={w} className="empty-note bad">
+                        {w}
+                    </p>
+                ))}
+            </>
+        );
+    }
     if (mode === 'roms') {
         if (romSets.length === 0) {
             return (
@@ -595,6 +676,7 @@ interface StageProps {
     selection: Selection;
     libs: Record<string, ImageLibrary>;
     roms: Record<string, LoadedRomSet>;
+    ports: PortsIndex | undefined;
     scale: number;
     setScale: (n: number) => void;
     onSelect: (s: Selection) => void;
@@ -631,6 +713,18 @@ function StageFor(props: StageProps) {
                 </div>
             );
         return <RomStage {...props} set={set} index={selection.index} />;
+    }
+    if (selection.kind === 'port') {
+        const entry = props.ports?.entries.find((e) => e.id === selection.id);
+        if (!entry || !props.ports) return null;
+        return (
+            <PortStage
+                src={props.source}
+                ports={props.ports}
+                entry={entry}
+                Meta={Meta}
+            />
+        );
     }
     if (selection.kind === 'background')
         return <BackgroundStage {...props} path={selection.key} />;
