@@ -300,9 +300,9 @@ export function loadRomSet(
                         { mk1: true, start: 0x0200_0000 },
                     ]
                   : [{ mk1: false, start: 0 }];
-        let found: Metadata[] = [];
-        let best = -1;
-        for (const t of tries) {
+        // MK1's layout has no control word, so almost any hit "draws": only
+        // take it when it draws far more than the MK2/MK3 layout does.
+        const results = tries.map((t) => {
             const hits = scanForSprites(
                 program,
                 t.start,
@@ -312,22 +312,21 @@ export function loadRomSet(
             const drawn = hits.filter((h) =>
                 decodeAsRaw(h, gfx)?.some((p) => p !== 0),
             ).length;
-            if (drawn > best) {
-                best = drawn;
-                found = hits;
-                if (tries.length > 1)
-                    warnings.push(
-                        `Header layout: ${t.mk1 ? 'MK1 (no control word)' : 'MK2/MK3'}, graphics at ${t.start ? '0x02000000' : '0'}`,
-                    );
-            }
-        }
-        if (warnings.length > 1) {
-            // keep only the chosen layout's note
-            const notes = warnings.filter((w) => w.startsWith('Header layout'));
-            const rest = warnings.filter((w) => !w.startsWith('Header layout'));
-            warnings.length = 0;
-            warnings.push(...rest, ...notes.slice(-1));
-        }
+            return { ...t, hits, drawn };
+        });
+        const bestOf = (mk1: boolean) =>
+            results
+                .filter((r) => r.mk1 === mk1)
+                .sort((a, b) => b.drawn - a.drawn)[0];
+        const plain = bestOf(false);
+        const old = bestOf(true);
+        const chosen =
+            old && (!plain || old.drawn > 2 * plain.drawn) ? old : plain;
+        const found: Metadata[] = chosen.hits;
+        if (tries.length > 1)
+            warnings.push(
+                `Header layout: ${chosen.mk1 ? 'MK1 (no control word)' : 'MK2/MK3'}, graphics at ${chosen.start ? '0x02000000' : '0'}`,
+            );
         const sprites: Metadata[] = [];
         const paletteOf: (number | undefined)[] = [];
         let last: number | undefined;
