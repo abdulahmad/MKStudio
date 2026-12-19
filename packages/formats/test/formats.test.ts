@@ -8,8 +8,10 @@ import {
     decodeHeader,
     detectBoard,
     encodeHeader,
+    headerPattern,
     indexFolder,
     isIrw,
+    locateTables,
     lodImagesByLibrary,
     looksLikeWolfSet,
     parseBdb,
@@ -349,5 +351,31 @@ describe('T unit ROM sets', () => {
         expect(set.banks).toEqual([0, 2]);
         expect(set.gfx.length).toBe(2 * 8 + 8);
         expect(set.gfx[16]).toBe(0xe0);
+    });
+});
+
+describe('names from image header tables', () => {
+    it('finds a table in a program ROM and names its headers', () => {
+        const { headers } = parseHeaderTable(TABLE_TEXT);
+        const bytes = headers.flatMap((h) =>
+            headerPattern(h).map((b) => b ?? 0xaa),
+        );
+        const program = new Uint8Array(64 + bytes.length + 16);
+        program.set(bytes, 64);
+        const r = locateTables(program, [
+            { file: 'BOX.TBL', text: TABLE_TEXT },
+        ]);
+        expect(r.missing).toEqual([]);
+        expect(r.tables).toEqual([{ file: 'BOX.TBL', offset: 64, count: 2 }]);
+        expect(r.names.get(64)?.label).toBe('BOX01');
+        // BOX01 has a palette (18 bytes), so BOX02 starts 18 bytes later.
+        expect(r.names.get(82)?.label).toBe('BOX02');
+    });
+    it('reports a table that is not in the ROM', () => {
+        const r = locateTables(new Uint8Array(256), [
+            { file: 'BOX.TBL', text: TABLE_TEXT },
+        ]);
+        expect(r.missing).toEqual(['BOX.TBL']);
+        expect(r.names.size).toBe(0);
     });
 });

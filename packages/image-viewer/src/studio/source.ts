@@ -11,9 +11,12 @@ import {
     detectBoard,
     type FolderEntry,
     type FolderIndex,
+    type FoundName,
     type ImageLibrary,
     indexFolder,
     type LodFile,
+    latin1,
+    locateTables,
     parseBdb,
     parseBdd,
     parseLod,
@@ -137,7 +140,65 @@ export interface LoadedRomSet {
     sprites: Metadata[];
     /** Palette address in force for each sprite (the last one a header named). */
     paletteOf: (number | undefined)[];
+    /** Names from the user's own image header tables, by sprite index. */
+    names: (FoundName | undefined)[];
+    /** List groups: one per table file where names are known, else runs of headers. */
+    groups: RomGroup[];
     warnings: string[];
+}
+
+export interface RomGroup {
+    label: string;
+    from: number;
+    to: number;
+}
+
+const ROM_CHUNK = 200;
+
+function groupRomSprites(names: (FoundName | undefined)[]): RomGroup[] {
+    const groups: RomGroup[] = [];
+    let i = 0;
+    while (i < names.length) {
+        const file = names[i]?.file;
+        let j = i + 1;
+        while (
+            j < names.length &&
+            names[j]?.file === file &&
+            (file || j - i < ROM_CHUNK)
+        )
+            j++;
+        groups.push({
+            label: file ?? `Unnamed headers ${i + 1}–${j}`,
+            from: i,
+            to: j,
+        });
+        i = j;
+    }
+    return groups;
+}
+
+/** Reads the folder's image header tables (TBL) and finds them in the program ROM. */
+async function nameRomSprites(
+    src: SourceFolder,
+    program: Uint8Array,
+    sprites: Metadata[],
+    warnings: string[],
+): Promise<(FoundName | undefined)[]> {
+    const tables = src.index.byKind.table;
+    if (tables.length === 0) return sprites.map(() => undefined);
+    const texts = await Promise.all(
+        tables.map(async (t) => ({
+            file: t.path,
+            text: latin1(new Uint8Array(await readBytes(src, t))),
+        })),
+    );
+    const located = locateTables(program, texts);
+    const names = sprites.map((s) => located.names.get(s.metaAddr));
+    const named = names.filter(Boolean).length;
+    warnings.push(
+        `Names: ${located.tables.length} of ${tables.length} image header tables found in this program ROM; ${named} of ${sprites.length} images named`,
+    );
+    return names;
 }
 
 export function findRomSets(src: SourceFolder): RomSetEntry[] {
@@ -236,7 +297,18 @@ export function loadRomSet(
                 `${found.length - sprites.length} of ${found.length} scanned headers decode to empty images and are hidden`,
             );
         }
-        return { entry, program, gfx, sprites, paletteOf, warnings };
+        const names = await nameRomSprites(src, program, sprites, warnings);
+        const groups = groupRomSprites(names);
+        return {
+            entry,
+            program,
+            gfx,
+            sprites,
+            paletteOf,
+            names,
+            groups,
+            warnings,
+        };
     });
 }
 

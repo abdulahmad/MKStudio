@@ -1511,10 +1511,8 @@ function About({ onClose }: { onClose: () => void }) {
     );
 }
 
-const CHUNK = 200;
-
 function romName(set: LoadedRomSet, i: number) {
-    return hex(set.sprites[i].metaAddr, 6);
+    return set.names[i]?.label ?? hex(set.sprites[i].metaAddr, 6);
 }
 
 function RomChunks({
@@ -1534,9 +1532,8 @@ function RomChunks({
 }) {
     const id = set.entry.id;
     const chunks: ReactNode[] = [];
-    for (let c = 0; c * CHUNK < set.sprites.length; c++) {
-        const from = c * CHUNK;
-        const to = Math.min(set.sprites.length, from + CHUNK);
+    for (let c = 0; c < set.groups.length; c++) {
+        const { from, to, label } = set.groups[c];
         const key = `${id}#${c}`;
         const items: ReactNode[] = [];
         const selectedHere =
@@ -1548,13 +1545,14 @@ function RomChunks({
         if (isOpen) {
             for (let i = from; i < to; i++) {
                 const name = romName(set, i);
-                if (query && !name.includes(query)) continue;
+                if (query && !name.toUpperCase().includes(query)) continue;
                 const m = set.sprites[i];
+                const named = set.names[i];
                 items.push(
                     <Item
-                        key={name}
+                        key={i}
                         name={name}
-                        sub={`${m.width}×${m.height} · ${m.bpp || 8} bpp${m.zcom ? ' · packed' : ''}`}
+                        sub={`${named ? `${hex(m.metaAddr, 6)} · ` : ''}${m.width}×${m.height} · ${m.bpp || 8} bpp${m.zcom ? ' · packed' : ''}`}
                         current={
                             selection?.kind === 'rom' &&
                             selection.set === id &&
@@ -1575,7 +1573,7 @@ function RomChunks({
                     className="group-label is-toggle is-sub"
                     onClick={() => onToggle(key)}
                 >
-                    {isOpen ? '▾' : '▸'} Headers {from + 1}–{to}
+                    {isOpen ? '▾' : '▸'} {fileName(label)} ({to - from})
                 </button>
                 {items}
             </div>,
@@ -1666,6 +1664,12 @@ function RomStage({
                     <h2>Image header</h2>
                     <Detail
                         rows={[
+                            [
+                                'Name',
+                                set.names[index]
+                                    ? `${set.names[index]?.label} (from your ${set.names[index]?.file})`
+                                    : 'unnamed (open the source folder with the image header tables to see names)',
+                            ],
                             ['At', `${hex(m.metaAddr, 6)} in program`],
                             ['Size', `${m.width}×${m.height}`],
                             ['Anim point', `${m.xOffset}, ${m.yOffset}`],
