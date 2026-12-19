@@ -12,6 +12,7 @@ import {
     headerPattern,
     indexFolder,
     isIrw,
+    listZip,
     locateTables,
     lodImagesByLibrary,
     looksLikeWolfSet,
@@ -23,6 +24,7 @@ import {
     parseIrw,
     parseLod,
     readImgLibrary,
+    readZipEntry,
     renderBackground,
     rgb555ToRgba,
     sniffSectorFormat,
@@ -468,4 +470,98 @@ describe('disc images', () => {
             ).toBe('HELLO');
         });
     }
+});
+
+describe('zip archives', () => {
+    it('lists and reads stored and deflated entries', async () => {
+        const { deflateRawSync } = await import('node:zlib');
+        const enc = (t: string) => new TextEncoder().encode(t);
+        const files = [
+            { name: 'ART/A.DAT', data: enc('stored bytes'), method: 0 },
+            { name: 'ART/B.DAT', data: enc('deflated '.repeat(20)), method: 8 },
+        ];
+        const parts: number[] = [];
+        const central: number[] = [];
+        const le = (n: number, w: number) =>
+            Array.from({ length: w }, (_, i) => (n >>> (8 * i)) & 0xff);
+        for (const f of files) {
+            const body = f.method
+                ? new Uint8Array(deflateRawSync(f.data))
+                : f.data;
+            const name = [...enc(f.name)];
+            const offset = parts.length;
+            parts.push(
+                ...le(0x04034b50, 4),
+                ...le(20, 2),
+                0,
+                0,
+                ...le(f.method, 2),
+                0,
+                0,
+                0,
+                0,
+                ...le(0, 4),
+                ...le(body.length, 4),
+                ...le(f.data.length, 4),
+                ...le(name.length, 2),
+                0,
+                0,
+                ...name,
+                ...body,
+            );
+            central.push(
+                ...le(0x02014b50, 4),
+                ...le(20, 2),
+                ...le(20, 2),
+                0,
+                0,
+                ...le(f.method, 2),
+                0,
+                0,
+                0,
+                0,
+                ...le(0, 4),
+                ...le(body.length, 4),
+                ...le(f.data.length, 4),
+                ...le(name.length, 2),
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                ...le(0, 4),
+                ...le(offset, 4),
+                ...name,
+            );
+        }
+        const cdOffset = parts.length;
+        const zip = new Uint8Array([
+            ...parts,
+            ...central,
+            ...le(0x06054b50, 4),
+            0,
+            0,
+            0,
+            0,
+            ...le(files.length, 2),
+            ...le(files.length, 2),
+            ...le(central.length, 4),
+            ...le(cdOffset, 4),
+            0,
+            0,
+        ]);
+        const read = async (o: number, n: number) => zip.slice(o, o + n);
+        const entries = await listZip(read, zip.length);
+        expect(entries.map((e) => e.path)).toEqual(['ART/A.DAT', 'ART/B.DAT']);
+        const dec = new TextDecoder();
+        expect(dec.decode(await readZipEntry(read, entries[0]))).toBe(
+            'stored bytes',
+        );
+        expect(dec.decode(await readZipEntry(read, entries[1]))).toBe(
+            'deflated '.repeat(20),
+        );
+    });
 });

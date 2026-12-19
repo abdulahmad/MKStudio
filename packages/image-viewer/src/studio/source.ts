@@ -17,12 +17,14 @@ import {
     indexFolder,
     type LodFile,
     latin1,
+    listZip,
     locateTables,
     parseBdb,
     parseBdd,
     parseCue,
     parseLod,
     readImgLibrary,
+    readZipEntry,
     sectorFormatOf,
     sniffSectorFormat,
 } from '@mkstudio/formats';
@@ -582,6 +584,26 @@ export async function expandDiscs(
         const f = src.files.get(p);
         if (!f || f.size < MIN_DISC_SIZE) continue;
         await mount(p, p, undefined, 0);
+    }
+    // Then zip archives, loose or on a disc (MKT PC's DOS\\MKTRIL.ZIP).
+    const all = new Map([...src.files, ...added]);
+    for (const [p, file] of all) {
+        if (!/\.zip$/i.test(p)) continue;
+        try {
+            const read = rangeReader(file);
+            const entries = await listZip(read, file.size);
+            const root = p.replace(/\.zip$/i, '');
+            for (const e of entries) {
+                const vp = `${root}/${e.path}`;
+                added.set(
+                    vp,
+                    virtualFile(vp, e.size, () => readZipEntry(read, e)),
+                );
+            }
+            discs.push({ path: p, files: entries.length });
+        } catch (e) {
+            discs.push({ path: p, files: 0, error: String(e) });
+        }
     }
     if (added.size === 0) return { src, discs };
     const files = new Map(src.files);
