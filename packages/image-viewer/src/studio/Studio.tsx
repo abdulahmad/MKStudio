@@ -33,6 +33,7 @@ import {
     drawPlaced,
     drawThumb,
     framesOf,
+    mergePlaced,
     type Placed,
     placeFrame,
     placeImage,
@@ -1669,6 +1670,16 @@ function RomChunks({
     return <>{chunks}</>;
 }
 
+/** The whole frame a sprite is a piece of (all pieces merged), else the sprite. */
+function placeRomFrame(set: LoadedRomSet, i: number): Placed | undefined {
+    const f = set.frames.frameOf.get(i);
+    if (f === undefined) return placeRomSprite(set, i);
+    const pieces = set.frames.frames[f]
+        .map((j) => placeRomSprite(set, j))
+        .filter((p): p is Placed => p !== undefined);
+    return mergePlaced(pieces);
+}
+
 function placeRomSprite(set: LoadedRomSet, i: number): Placed | undefined {
     const image = romSpriteImage(set, i);
     if (!image) return undefined;
@@ -1737,7 +1748,13 @@ function RomStage({
     onSelect,
 }: StageProps & { set: LoadedRomSet; index: number }) {
     const [origin, setOrigin] = useState(true);
-    const placed = useMemo(() => placeRomSprite(set, index), [set, index]);
+    // MK3-era frames are two or more strips drawn together: show the whole
+    // frame by default, with the single piece one click away.
+    const [whole, setWhole] = useState(true);
+    const frameNo = set.frames.frameOf.get(index);
+    const pieces = frameNo === undefined ? [] : set.frames.frames[frameNo];
+    const place = whole ? placeRomFrame : placeRomSprite;
+    const placed = useMemo(() => place(set, index), [place, set, index]);
     // Boxes: the hurt box is the picture's own extent (the game tests the
     // bounds of the fighter's current image); hit boxes come from the
     // strike table, found in the program ROM by its shape.
@@ -1803,10 +1820,10 @@ function RomStage({
             out.push({
                 i,
                 label: romName(set, i),
-                placed: placeRomSprite(set, i),
+                placed: place(set, i),
             });
         return out;
-    }, [set, index]);
+    }, [place, set, index]);
     const m = set.sprites[index];
     if (!m) return null;
     const palette = set.paletteOf[index];
@@ -1822,6 +1839,11 @@ function RomStage({
                     <>
                         <b>{romName(set, index)}</b> · {set.entry.label} ·
                         header {index + 1} of {n}
+                        {pieces.length > 1
+                            ? whole
+                                ? ` · whole frame (${pieces.length} pieces)`
+                                : ` · piece ${pieces.indexOf(index) + 1} of ${pieces.length}`
+                            : ''}
                         {placed ? '' : ' · could not decode'}
                     </>
                 }
@@ -1840,6 +1862,14 @@ function RomStage({
                         onChange={(e) => setOrigin(e.target.checked)}
                     />{' '}
                     Animation point
+                </label>
+                <label className="check">
+                    <input
+                        type="checkbox"
+                        checked={whole}
+                        onChange={(e) => setWhole(e.target.checked)}
+                    />{' '}
+                    Whole frame
                 </label>
             </div>
             <Filmstrip
@@ -1893,7 +1923,7 @@ function RomStage({
                             checked={hurt}
                             onChange={(e) => setHurt(e.target.checked)}
                         />
-                        Hurt box (the image's extent)
+                        Hurt box (the drawn frame's extent)
                     </label>
                     {strikes ? (
                         <div className="box-pick">

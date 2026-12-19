@@ -11,6 +11,7 @@ import {
     decodeHeader,
     detectBoard,
     encodeHeader,
+    findFrameLists,
     findStrikeTable,
     headerPattern,
     indexFolder,
@@ -687,5 +688,31 @@ describe('sound lists', () => {
         expect(names.get(0x2114c)?.name).toBe('BRAVO');
         // Two regions fit: left unnamed.
         expect(names.has(0x100000)).toBe(false);
+    });
+});
+
+describe('multi-piece frames', () => {
+    // Program: three made-up headers at byte offsets 0x100, 0x110, 0x120, then
+    // a frame list (pieces 0 and 1) and an animation list (0 and 2, which overlap).
+    const program = new Uint8Array(0x200);
+    const dv = new DataView(program.buffer);
+    const ptr = (offset: number) => 0xff800000 + offset * 8;
+    const headers = [
+        { offset: 0x100, width: 20, height: 80, xOffset: 18, yOffset: -8 },
+        { offset: 0x110, width: 36, height: 80, xOffset: -2, yOffset: -8 },
+        { offset: 0x120, width: 30, height: 80, xOffset: 15, yOffset: -8 },
+    ];
+    dv.setUint32(0x40, ptr(0x100), true);
+    dv.setUint32(0x44, ptr(0x110), true);
+    dv.setUint32(0x48, 0, true);
+    dv.setUint32(0x60, ptr(0x100), true);
+    dv.setUint32(0x64, ptr(0x120), true);
+    dv.setUint32(0x68, 0, true);
+
+    it('finds frames whose pieces tile, not animations', () => {
+        const { frames, frameOf } = findFrameLists(program, headers);
+        expect(frames).toEqual([[0, 1]]);
+        expect(frameOf.get(1)).toBe(0);
+        expect(frameOf.has(2)).toBe(false);
     });
 });

@@ -2,6 +2,7 @@ export * from './background';
 export * from './clean-names';
 export * from './disc';
 export * from './folder';
+export * from './frames';
 export * from './image-header';
 export * from './img/library';
 export * from './img/parse-image';
