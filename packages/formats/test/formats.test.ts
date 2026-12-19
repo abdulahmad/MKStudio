@@ -1,0 +1,567 @@
+import { describe, expect, it } from '@rstest/core';
+import {
+    assembleChipSet,
+    assembleWolfSet,
+    buildIrw,
+    chipPosition,
+    Disc,
+    decodeDmaControl,
+    decodeHeader,
+    detectBoard,
+    encodeHeader,
+    headerPattern,
+    indexFolder,
+    isIrw,
+    listZip,
+    locateTables,
+    lodImagesByLibrary,
+    looksLikeWolfSet,
+    parseBdb,
+    parseBdd,
+    parseCue,
+    parseHeaderTable,
+    parseIhdr,
+    parseIrw,
+    parseLod,
+    readImgLibrary,
+    readZipEntry,
+    renderBackground,
+    rgb555ToRgba,
+    sniffSectorFormat,
+    tunitChipRole,
+    WOLF_BANK_SIZE,
+    wolfChipRole,
+} from '../src/index';
+import { BDB_TEXT, LOD_TEXT, makeBdd, makeImg, TABLE_TEXT } from './fixtures';
+
+describe('LOD', () => {
+    const lod = parseLod(LOD_TEXT);
+
+    it('reads libraries and their images', () => {
+        expect(lod.libraries.map((l) => l.key)).toEqual(['SHAPES', 'DOTS']);
+        expect(Object.fromEntries(lodImagesByLibrary(lod))).toEqual({
+            SHAPES: ['BOX01', 'BOX02', 'BOX03'],
+            DOTS: ['DOT1'],
+        });
+    });
+
+    it('tracks directive state per image group', () => {
+        expect(lod.images[0].state).toEqual({ PPP: '6' });
+        expect(lod.images[2].state).toEqual({ PPP: '6', Z: true });
+    });
+
+    it('reads the load address with a bank in place of the end', () => {
+        expect(lod.images[0].address).toMatchObject({
+            start: 0x2000000,
+            bank: 1,
+        });
+        expect(lod.images[0].address?.end).toBeUndefined();
+    });
+
+    it('keeps the header layout, backgrounds and comments', () => {
+        expect(lod.headerLayout).toBe(
+            'SIZX:W,SIZY:W,ANIX:W,ANIY:W,SAG:L,CTRL:W,PAL:L',
+        );
+        expect(lod.backgrounds).toEqual(['c:\\art\\set1\\field']);
+        expect(lod.items.filter((i) => i.kind === 'comment')).toHaveLength(2);
+        expect(lod.warnings).toEqual([]);
+    });
+});
+
+describe('image headers', () => {
+    const fields = parseIhdr();
+
+    it('round-trips a header through bytes', () => {
+        const values = {
+            SIZX: 31,
+            SIZY: 124,
+            ANIX: 26,
+            ANIY: -14,
+            SAG: 0xf52c4a,
+            CTRL: 0x6580,
+            PAL: 0x1234,
+        };
+        const bytes = encodeHeader(values, fields);
+        expect(bytes.length).toBe(18);
+        expect(decodeHeader(bytes, 0, fields)).toEqual(values);
+        const short = decodeHeader(bytes, 0, fields, false);
+        expect(short.PAL).toBeUndefined();
+    });
+
+    it('decodes the DMA control word', () => {
+        const c = decodeDmaControl(0x6580);
+        expect(c.bitsPerPixel).toBe(6);
+        expect(c.compressed).toBe(true);
+        expect(c.leadingMultiplier).toBe(2);
+        expect(c.trailingMultiplier).toBe(2);
+        expect(c.flipX).toBe(false);
+        expect(decodeDmaControl(0x0010).bitsPerPixel).toBe(8);
+        expect(decodeDmaControl(0x0010).flipX).toBe(true);
+    });
+
+    it('parses a table file', () => {
+        const t = parseHeaderTable(TABLE_TEXT);
+        expect(t.warnings).toEqual([]);
+        expect(t.headers.map((h) => h.label)).toEqual(['BOX01', 'BOX02']);
+        expect(t.headers[0].values).toEqual({
+            SIZX: 31,
+            SIZY: 124,
+            ANIX: 26,
+            ANIY: -14,
+            SAG: 0xf52c4a,
+            CTRL: 0x6580,
+        });
+        expect(t.headers[0].symbols).toEqual({ PAL: 'BOX_P' });
+        expect(t.headers[0].hasLast).toBe(true);
+        expect(t.headers[1].hasLast).toBe(false);
+    });
+});
+
+describe('IRW', () => {
+    const data1 = Uint8Array.of(1, 2, 3, 4, 5, 6);
+    const data2 = Uint8Array.of(0xff, 0xff);
+    const file = buildIrw('01/02/03', [
+        { startAddress: 0x2000000, data: data1 },
+        { startAddress: 0x2000030, data: data2, bank: 1 },
+    ]);
+
+    it('detects and parses records', () => {
+        expect(isIrw(file)).toBe(true);
+        const irw = parseIrw(file);
+        expect(irw.header.version).toBe('01/02/03');
+        expect(irw.header.checksumOk).toBe(true);
+        expect(irw.warnings).toEqual([]);
+        expect(irw.records).toHaveLength(2);
+        expect(irw.records[0].startAddress).toBe(0x2000000);
+        expect([...irw.records[0].data]).toEqual([...data1]);
+        expect(irw.records[1].bank).toBe(1);
+        for (const r of irw.records)
+            expect(r.computedChecksum).toBe(r.checksum);
+    });
+
+    it('reads an unfinished record (byte count 0) as the rest of the file', () => {
+        const unfinished = file.slice(0, 44 + 24 + data1.length);
+        new DataView(unfinished.buffer).setUint32(44 + 4, 0, true);
+        const irw = parseIrw(unfinished);
+        expect(irw.records).toHaveLength(1);
+        expect(irw.records[0].byteCount).toBe(data1.length);
+        expect(irw.warnings).toHaveLength(1);
+    });
+
+    it('warns on a truncated record', () => {
+        const irw = parseIrw(file.subarray(0, file.length - 1));
+        expect(irw.records).toHaveLength(1);
+        expect(irw.warnings.length).toBeGreaterThan(0);
+    });
+});
+
+describe('backgrounds', () => {
+    const bdb = parseBdb(BDB_TEXT);
+    const bdd = parseBdd(makeBdd());
+
+    it('parses the block file', () => {
+        expect(bdb.name).toBe('FIELD');
+        expect(bdb.modules.map((m) => m.name)).toEqual(['BACK', 'FRONT']);
+        expect(bdb.blocks[1]).toEqual({
+            flags: 0x4010,
+            x: 14,
+            y: 20,
+            image: 0,
+            palette: 1,
+        });
+        expect(bdb.blocks[2].image).toBe(0xa);
+        expect(bdb.warnings).toEqual([]);
+    });
+
+    it('parses the data file', () => {
+        expect(bdd.warnings).toEqual([]);
+        expect(bdd.images.map((i) => [i.id, i.width, i.height])).toEqual([
+            [0, 2, 2],
+            [0xa, 1, 1],
+        ]);
+        expect(bdd.palettes.map((p) => p.name)).toEqual(['RED_P', 'BLUE_P']);
+        expect(rgb555ToRgba(bdd.palettes[0].colors[1])).toEqual([
+            255, 0, 0, 255,
+        ]);
+    });
+
+    it('renders blocks with flips and transparency', () => {
+        const r = renderBackground(bdb, bdd);
+        expect([r.originX, r.originY, r.width, r.height]).toEqual([
+            10, 20, 6, 51,
+        ]);
+        const px = (x: number, y: number) => [
+            ...r.rgba.subarray(
+                (y * r.width + x) * 4,
+                (y * r.width + x) * 4 + 4,
+            ),
+        ];
+        expect(px(0, 0)).toEqual([255, 0, 0, 255]); // block 0, pixel 1 = red
+        expect(px(1, 0)).toEqual([0, 0, 0, 0]); // pixel 0 is transparent
+        expect(px(5, 0)).toEqual([0, 0, 255, 255]); // block 1 flipped: pixel 1 lands on the right
+        expect(px(0, 50)).toEqual([0, 0, 255, 255]);
+        const front = renderBackground(bdb, bdd, { modules: ['FRONT'] });
+        expect([front.width, front.height]).toEqual([1, 1]);
+        const noFlip = renderBackground(bdb, bdd, { applyFlips: false });
+        expect([...noFlip.rgba.subarray(4 * 4, 4 * 4 + 4)]).toEqual([
+            0, 0, 255, 255,
+        ]);
+    });
+});
+
+describe('IMG', () => {
+    it('reads a library', () => {
+        const lib = readImgLibrary(makeImg(), 'TEST.IMG');
+        expect(lib.images).toHaveLength(1);
+        const { imageHeader, imageData } = lib.images[0];
+        expect(imageHeader.name).toBe('SQUARE');
+        expect([
+            imageHeader.xSize,
+            imageHeader.ySize,
+            imageHeader.xOffset,
+            imageHeader.yOffset,
+        ]).toEqual([4, 2, 1, 2]);
+        expect(imageHeader.palette).toBe(0);
+        expect(imageData.getUint8(1)).toBe(1);
+        expect(lib.palettes).toHaveLength(1);
+        expect(lib.palettes[0].paletteHeader.name).toBe('GREY_P');
+        expect(lib.palettes[0].paletteHeader.numberOfColors).toBe(2);
+    });
+});
+
+describe('folder index', () => {
+    const idx = indexFolder([
+        'ART/SET1/SHAPES.IMG',
+        'ART/SET2/shapes.img',
+        'ART/SET2/DOTS.IMG',
+        'ART/SET1/FIELD.BDB',
+        'ART/SET1/FIELD.BDD',
+        'ART/SET2/LONE.BDB',
+        'BUILD/TEST.LOD',
+        'BUILD/OUT.IRW',
+        'BUILD/TEST.TBL',
+        'README.TXT',
+    ]);
+
+    it('sorts files by kind', () => {
+        expect(idx.byKind.img).toHaveLength(3);
+        expect(idx.byKind.lod.map((e) => e.key)).toEqual(['TEST']);
+        expect(idx.byKind.table).toHaveLength(1);
+        expect(idx.byKind.other.map((e) => e.path)).toEqual(['README.TXT']);
+    });
+
+    it('pairs backgrounds by folder and name', () => {
+        expect(idx.backgrounds.map((b) => [b.key, !!b.bdb, !!b.bdd])).toEqual([
+            ['FIELD', true, true],
+            ['LONE', true, false],
+        ]);
+    });
+
+    it('resolves DOS paths from a LOD', () => {
+        expect(idx.resolve('C:\\ART\\SET1\\SHAPES.IMG')?.path).toBe(
+            'ART/SET1/SHAPES.IMG',
+        );
+        expect(idx.resolve('D:\\ART\\SET2\\SHAPES.IMG')?.path).toBe(
+            'ART/SET2/shapes.img',
+        );
+        expect(idx.resolve('c:\\art\\set1\\field', 'bdb')?.path).toBe(
+            'ART/SET1/FIELD.BDB',
+        );
+        expect(idx.resolve('C:\\NOWHERE\\MISSING.IMG')).toBeUndefined();
+    });
+});
+
+describe('Wolf unit ROM sets', () => {
+    const chip = (name: string, fill: number, size = 4) => ({
+        name,
+        bytes: Uint8Array.from({ length: size }, (_, i) => fill + i),
+    });
+
+    it('reads board positions from file names', () => {
+        expect(chipPosition('game_u54.bin')).toBe(54);
+        expect(chipPosition('x-u133.bin')).toBe(133);
+        expect(chipPosition('notes.txt')).toBeUndefined();
+        expect(wolfChipRole('a-u131.bin')).toEqual({
+            kind: 'gfx',
+            bank: 0,
+            lane: 2,
+        });
+        expect(wolfChipRole('a-u110.bin')).toEqual({
+            kind: 'gfx',
+            bank: 5,
+            lane: 3,
+        });
+    });
+
+    it('interleaves program and graphics chips', () => {
+        const chips = [
+            chip('p-u54.bin', 0x10),
+            chip('p-u63.bin', 0x20),
+            chip('g-u133.bin', 0xa0),
+            chip('g-u132.bin', 0xb0),
+            chip('g-u131.bin', 0xc0),
+            chip('g-u130.bin', 0xd0),
+            chip('g-u113.bin', 0x50, 2),
+        ];
+        expect(looksLikeWolfSet(chips.map((c) => c.name))).toBe(true);
+        const set = assembleWolfSet(chips);
+        expect([...set.program]).toEqual([
+            0x10, 0x20, 0x11, 0x21, 0x12, 0x22, 0x13, 0x23,
+        ]);
+        expect([...set.gfx.subarray(0, 8)]).toEqual([
+            0xa0, 0xb0, 0xc0, 0xd0, 0xa1, 0xb1, 0xc1, 0xd1,
+        ]);
+        expect(set.banks).toEqual([0, 5]);
+        expect(set.gfx.length).toBe(5 * WOLF_BANK_SIZE + 8);
+        expect(set.gfx[5 * WOLF_BANK_SIZE]).toBe(0x50); // u113 is lane 0
+        expect(set.gfx[5 * WOLF_BANK_SIZE + 3]).toBe(0); // u110 missing
+        expect(set.warnings.filter((w) => w.includes('bank 5'))).toHaveLength(
+            3,
+        );
+    });
+});
+
+describe('T unit ROM sets', () => {
+    const chip = (name: string, fill: number, size = 2) => ({
+        name,
+        bytes: Uint8Array.from({ length: size }, (_, i) => fill + i),
+    });
+
+    it('detects the board and lays out banks by chip size', () => {
+        const chips = [
+            chip('game_rom_uj12.uj12', 0x10),
+            chip('game_rom_ug12.ug12', 0x20),
+            chip('x_ug14.ug14', 0xa0),
+            chip('x_uj14.uj14', 0xb0),
+            chip('x_ug19.ug19', 0xc0),
+            chip('x_uj19.uj19', 0xd0),
+            chip('x_ug17.ug17', 0xe0),
+        ];
+        const names = chips.map((c) => c.name);
+        expect(detectBoard(names)).toBe('tunit');
+        expect(detectBoard(['a-u54.bin', 'a-u63.bin', 'a-u133.bin'])).toBe(
+            'wolf',
+        );
+        expect(detectBoard(['readme.txt'])).toBeUndefined();
+        expect(tunitChipRole('x_uj20.uj20')).toEqual({
+            kind: 'gfx',
+            bank: 1,
+            lane: 3,
+        });
+        const set = assembleChipSet('tunit', chips);
+        expect([...set.program]).toEqual([0x10, 0x20, 0x11, 0x21]);
+        expect([...set.gfx.subarray(0, 8)]).toEqual([
+            0xa0, 0xb0, 0xc0, 0xd0, 0xa1, 0xb1, 0xc1, 0xd1,
+        ]);
+        expect(set.banks).toEqual([0, 2]);
+        expect(set.gfx.length).toBe(2 * 8 + 8);
+        expect(set.gfx[16]).toBe(0xe0);
+    });
+});
+
+describe('names from image header tables', () => {
+    it('finds a table in a program ROM and names its headers', () => {
+        const { headers } = parseHeaderTable(TABLE_TEXT);
+        const bytes = headers.flatMap((h) =>
+            headerPattern(h).map((b) => b ?? 0xaa),
+        );
+        const program = new Uint8Array(64 + bytes.length + 16);
+        program.set(bytes, 64);
+        const r = locateTables(program, [
+            { file: 'BOX.TBL', text: TABLE_TEXT },
+        ]);
+        expect(r.missing).toEqual([]);
+        expect(r.tables).toEqual([{ file: 'BOX.TBL', offset: 64, count: 2 }]);
+        expect(r.names.get(64)?.label).toBe('BOX01');
+        // BOX01 has a palette (18 bytes), so BOX02 starts 18 bytes later.
+        expect(r.names.get(82)?.label).toBe('BOX02');
+    });
+    it('reports a table that is not in the ROM', () => {
+        const r = locateTables(new Uint8Array(256), [
+            { file: 'BOX.TBL', text: TABLE_TEXT },
+        ]);
+        expect(r.missing).toEqual(['BOX.TBL']);
+        expect(r.names.size).toBe(0);
+    });
+});
+
+function makeIso(): Uint8Array {
+    const iso = new Uint8Array(21 * 2048);
+    const rec = (
+        at: number,
+        lba: number,
+        size: number,
+        flags: number,
+        name: number[],
+    ) => {
+        const len = 33 + name.length + ((33 + name.length) % 2);
+        iso[at] = len;
+        new DataView(iso.buffer).setUint32(at + 2, lba, true);
+        new DataView(iso.buffer).setUint32(at + 10, size, true);
+        iso[at + 25] = flags;
+        iso[at + 32] = name.length;
+        iso.set(name, at + 33);
+        return len;
+    };
+    const pvd = 16 * 2048;
+    iso.set([1, 0x43, 0x44, 0x30, 0x30, 0x31, 1], pvd);
+    rec(pvd + 156, 18, 2048, 2, [0]);
+    let p = 18 * 2048;
+    p += rec(p, 18, 2048, 2, [0]);
+    p += rec(p, 18, 2048, 2, [1]);
+    p += rec(
+        p,
+        20,
+        2048,
+        2,
+        [...'ART'].map((c) => c.charCodeAt(0)),
+    );
+    p = 20 * 2048;
+    p += rec(p, 20, 2048, 2, [0]);
+    p += rec(p, 18, 2048, 2, [1]);
+    rec(
+        p,
+        19,
+        5,
+        0,
+        [...'FILE.DAT;1'].map((c) => c.charCodeAt(0)),
+    );
+    iso.set(
+        [...'HELLO'].map((c) => c.charCodeAt(0)),
+        19 * 2048,
+    );
+    return iso;
+}
+
+function toRaw(iso: Uint8Array, size: number, data: number): Uint8Array {
+    const n = iso.length / 2048;
+    const raw = new Uint8Array(n * size);
+    for (let s = 0; s < n; s++)
+        raw.set(iso.subarray(s * 2048, (s + 1) * 2048), s * size + data);
+    return raw;
+}
+
+describe('disc images', () => {
+    it('parses a cue sheet', () => {
+        const t = parseCue(
+            'FILE "Game (Track 01).bin" BINARY\n  TRACK 01 MODE2/2352\n    INDEX 01 00:00:00\nFILE "Game (Track 02).bin" BINARY\n  TRACK 02 AUDIO\n    INDEX 00 00:00:00\n    INDEX 01 00:02:00\n',
+        );
+        expect(t.map((x) => [x.file, x.type, x.start])).toEqual([
+            ['Game (Track 01).bin', 'MODE2/2352', 0],
+            ['Game (Track 02).bin', 'AUDIO', 150],
+        ]);
+    });
+    for (const [label, size, data] of [
+        ['iso', 2048, 0],
+        ['mode 2 raw', 2352, 24],
+        ['mode 1 raw', 2352, 16],
+    ] as const) {
+        it(`lists and reads files (${label})`, async () => {
+            const img =
+                size === 2048 ? makeIso() : toRaw(makeIso(), size, data);
+            const read = async (o: number, n: number) => img.slice(o, o + n);
+            const fmt = await sniffSectorFormat(read, img.length);
+            expect(fmt).toEqual({ size, data });
+            const disc = new Disc(read, fmt as { size: number; data: number });
+            const files = await disc.list();
+            expect(files).toEqual([{ path: 'ART/FILE.DAT', lba: 19, size: 5 }]);
+            expect(
+                new TextDecoder().decode(await disc.readFile(files[0])),
+            ).toBe('HELLO');
+        });
+    }
+});
+
+describe('zip archives', () => {
+    it('lists and reads stored and deflated entries', async () => {
+        const { deflateRawSync } = await import('node:zlib');
+        const enc = (t: string) => new TextEncoder().encode(t);
+        const files = [
+            { name: 'ART/A.DAT', data: enc('stored bytes'), method: 0 },
+            { name: 'ART/B.DAT', data: enc('deflated '.repeat(20)), method: 8 },
+        ];
+        const parts: number[] = [];
+        const central: number[] = [];
+        const le = (n: number, w: number) =>
+            Array.from({ length: w }, (_, i) => (n >>> (8 * i)) & 0xff);
+        for (const f of files) {
+            const body = f.method
+                ? new Uint8Array(deflateRawSync(f.data))
+                : f.data;
+            const name = [...enc(f.name)];
+            const offset = parts.length;
+            parts.push(
+                ...le(0x04034b50, 4),
+                ...le(20, 2),
+                0,
+                0,
+                ...le(f.method, 2),
+                0,
+                0,
+                0,
+                0,
+                ...le(0, 4),
+                ...le(body.length, 4),
+                ...le(f.data.length, 4),
+                ...le(name.length, 2),
+                0,
+                0,
+                ...name,
+                ...body,
+            );
+            central.push(
+                ...le(0x02014b50, 4),
+                ...le(20, 2),
+                ...le(20, 2),
+                0,
+                0,
+                ...le(f.method, 2),
+                0,
+                0,
+                0,
+                0,
+                ...le(0, 4),
+                ...le(body.length, 4),
+                ...le(f.data.length, 4),
+                ...le(name.length, 2),
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                ...le(0, 4),
+                ...le(offset, 4),
+                ...name,
+            );
+        }
+        const cdOffset = parts.length;
+        const zip = new Uint8Array([
+            ...parts,
+            ...central,
+            ...le(0x06054b50, 4),
+            0,
+            0,
+            0,
+            0,
+            ...le(files.length, 2),
+            ...le(files.length, 2),
+            ...le(central.length, 4),
+            ...le(cdOffset, 4),
+            0,
+            0,
+        ]);
+        const read = async (o: number, n: number) => zip.slice(o, o + n);
+        const entries = await listZip(read, zip.length);
+        expect(entries.map((e) => e.path)).toEqual(['ART/A.DAT', 'ART/B.DAT']);
+        const dec = new TextDecoder();
+        expect(dec.decode(await readZipEntry(read, entries[0]))).toBe(
+            'stored bytes',
+        );
+        expect(dec.decode(await readZipEntry(read, entries[1]))).toBe(
+            'deflated '.repeat(20),
+        );
+    });
+});

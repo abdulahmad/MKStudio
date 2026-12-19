@@ -1,0 +1,1802 @@
+/**
+ * MKStudio's main screen, laid out like NHL9X Studio: a header with the open
+ * buttons and scale, a list on the left with mode tabs and search, the stage
+ * with transport and filmstrip in the middle, and details on the right.
+ */
+import {
+    type BdbFile,
+    type BddFile,
+    type FolderEntry,
+    type ImageLibrary,
+    type LodFile,
+    lodImagesByLibrary,
+    renderBackground,
+    type SequenceScript,
+} from '@mkstudio/formats';
+import {
+    type ChangeEvent,
+    createContext,
+    type ReactNode,
+    useCallback,
+    useContext,
+    useEffect,
+    useMemo,
+    useRef,
+    useState,
+} from 'react';
+import { createPortal } from 'react-dom';
+import {
+    type Bounds,
+    boundsOf,
+    drawPlaced,
+    drawThumb,
+    framesOf,
+    type Placed,
+    placeFrame,
+    placeImage,
+} from './draw';
+import { PortStage, type PortsIndex, scanPorts } from './ports';
+import {
+    type DiscReport,
+    dirOf,
+    expandDiscs,
+    fetchLocalGames,
+    fileName,
+    findRomSets,
+    type LoadedRomSet,
+    type LocalGame,
+    loadBackground,
+    loadImg,
+    loadLod,
+    loadRomSet,
+    openLocalGame,
+    openSourceFolder,
+    type RomSetEntry,
+    romSpriteImage,
+    type SourceFolder,
+} from './source';
+import './studio.css';
+
+const MetaTarget = createContext<HTMLElement | null>(null);
+
+type Mode = 'images' | 'anims' | 'backgrounds' | 'roms' | 'ports' | 'lods';
+
+const MODES: { id: Mode; label: string; icon: string }[] = [
+    { id: 'images', label: 'Images', icon: '▣' },
+    { id: 'anims', label: 'Anims', icon: '▶' },
+    { id: 'backgrounds', label: 'Backgrounds', icon: '▤' },
+    { id: 'roms', label: 'ROMs', icon: '◫' },
+    { id: 'ports', label: 'Ports & sound', icon: '♪' },
+    { id: 'lods', label: 'Load files', icon: '≡' },
+];
+
+/** localStorage key for the roms/ game opened last. */
+const LAST_GAME_KEY = 'mkstudio.lastGame';
+
+/** Longest list shown per group in Ports & sound; search narrows it. */
+const PORT_LIST_MAX = 500;
+
+/** Ticks per second for playback. The hardware runs near this; adjustable. */
+const DEFAULT_TICK_HZ = 54.7;
+
+type Selection =
+    | { kind: 'image'; file: string; index: number }
+    | { kind: 'anim'; file: string; index: number; script: boolean }
+    | { kind: 'background'; key: string }
+    | { kind: 'rom'; set: string; index: number }
+    | { kind: 'lod'; file: string }
+    | { kind: 'port'; id: string };
+
+export interface StudioProps {
+    onClassic: () => void;
+}
+
+export function Studio({ onClassic }: StudioProps) {
+    const [source, setSource] = useState<SourceFolder>();
+    const [mode, setMode] = useState<Mode>('images');
+    const [query, setQuery] = useState('');
+    const [scale, setScale] = useState(3);
+    const [selection, setSelection] = useState<Selection>();
+    const [open, setOpen] = useState<Record<string, boolean>>({});
+    const [libs, setLibs] = useState<Record<string, ImageLibrary>>({});
+    const [about, setAbout] = useState(false);
+    const [metaEl, setMetaEl] = useState<HTMLElement | null>(null);
+    const [roms, setRoms] = useState<Record<string, LoadedRomSet>>({});
+    const romSets = useMemo(
+        () => (source ? findRomSets(source) : []),
+        [source],
+    );
+    const ensureRom = useCallback(
+        async (id: string) => {
+            if (!source || roms[id]) return;
+            const entry = romSets.find((r) => r.id === id);
+            if (!entry) return;
+            const set = await loadRomSet(source, entry);
+            setRoms((prev) => ({ ...prev, [id]: set }));
+        },
+        [source, roms, romSets],
+    );
+    const [ports, setPorts] = useState<PortsIndex>();
+    useEffect(() => {
+        if (mode !== 'ports' || !source || ports) return;
+        const romFiles = new Set(romSets.flatMap((r) => r.files));
+        let live = true;
+        void scanPorts(source, romFiles).then((p) => {
+            if (live) setPorts(p);
+        });
+        return () => {
+            live = false;
+        };
+    }, [mode, source, ports, romSets]);
+    const folderInput = useRef<HTMLInputElement>(null);
+
+    const [discs, setDiscs] = useState<DiscReport[]>([]);
+    const sourceToken = useRef(0);
+    const applySource = useCallback((src: SourceFolder) => {
+        setSource(src);
+        setLibs({});
+        setRoms({});
+        setPorts(undefined);
+        setOpen({});
+        setSelection(undefined);
+        setDiscs([]);
+        // Then open any CD images in it and add their files.
+        const token = ++sourceToken.current;
+        void expandDiscs(src).then((r) => {
+            if (token !== sourceToken.current) return;
+            setDiscs(r.discs);
+            if (r.src !== src) {
+                setSource(r.src);
+                setPorts(undefined);
+            }
+        });
+    }, []);
+
+    const onFolder = useCallback(
+        (e: ChangeEvent<HTMLInputElement>) => {
+            if (!e.target.files?.length) return;
+            applySource(openSourceFolder(Array.from(e.target.files)));
+            setGameId('');
+            e.target.value = '';
+        },
+        [applySource],
+    );
+
+    // The local roms/ folder: listed in the Game menu when the page is served
+    // from your own computer (dev server or pnpm start), absent on the web.
+    const [games, setGames] = useState<LocalGame[]>([]);
+    const [gameId, setGameId] = useState('');
+    const pickGame = useCallback(
+        (id: string, list: LocalGame[]) => {
+            const game = list.find((g) => g.id === id);
+            setGameId(game ? id : '');
+            if (!game) return;
+            localStorage.setItem(LAST_GAME_KEY, id);
+            applySource(openLocalGame(game));
+        },
+        [applySource],
+    );
+    useEffect(() => {
+        let live = true;
+        void fetchLocalGames().then((list) => {
+            if (!live || list.length === 0) return;
+            setGames(list);
+            const last = localStorage.getItem(LAST_GAME_KEY);
+            if (last && list.some((g) => g.id === last)) pickGame(last, list);
+        });
+        return () => {
+            live = false;
+        };
+    }, [pickGame]);
+
+    const ensureLib = useCallback(
+        async (path: string) => {
+            if (!source || libs[path]) return libs[path];
+            const entry = source.index.entries.find((e) => e.path === path);
+            if (!entry) return undefined;
+            const lib = await loadImg(source, entry);
+            setLibs((prev) => ({ ...prev, [path]: lib }));
+            return lib;
+        },
+        [source, libs],
+    );
+
+    const toggleGroup = useCallback(
+        (path: string) => {
+            setOpen((prev) => ({ ...prev, [path]: !prev[path] }));
+            if (mode === 'images' || mode === 'anims') void ensureLib(path);
+            if (mode === 'roms' && !path.includes('#')) void ensureRom(path);
+        },
+        [mode, ensureLib, ensureRom],
+    );
+
+    const showImage = useCallback(
+        async (path: string, name?: string) => {
+            const lib = await ensureLib(path);
+            setMode('images');
+            setOpen((prev) => ({ ...prev, [path]: true }));
+            const index = name
+                ? Math.max(
+                      0,
+                      lib?.images.findIndex(
+                          (i) =>
+                              i.imageHeader.name.toUpperCase() ===
+                              name.toUpperCase(),
+                      ) ?? 0,
+                  )
+                : 0;
+            setSelection({ kind: 'image', file: path, index });
+        },
+        [ensureLib],
+    );
+
+    const subtitle = source
+        ? `${source.name} · ${source.index.byKind.img.length} IMG · ${source.index.byKind.lod.length} LOD · ${source.index.backgrounds.length} backgrounds · ${romSets.length} ROM sets${discs.length ? ` · ${discs.map((d) => (d.error ? `${fileName(d.path)}: unreadable` : `${fileName(d.path)} (${d.files} files)`)).join(', ')}` : ''}`
+        : 'Open a source folder to begin';
+
+    return (
+        <div className="studio">
+            <header className="head">
+                <div className="brand">
+                    <span className={`lamp${source ? ' is-on' : ''}`} />
+                    <div>
+                        <h1 className="product-name">MKStudio</h1>
+                        <p className="tagline">{subtitle}</p>
+                    </div>
+                </div>
+                <div className="head-controls">
+                    {games.length > 0 && (
+                        <label className="field game-pick">
+                            <span>Game</span>
+                            <select
+                                value={gameId}
+                                onChange={(e) =>
+                                    pickGame(e.target.value, games)
+                                }
+                                title="Games in your local roms/ folder"
+                            >
+                                <option value="">Choose…</option>
+                                {games.map((g) => (
+                                    <option key={g.id} value={g.id}>
+                                        {g.label} ({g.files.length} files)
+                                    </option>
+                                ))}
+                            </select>
+                        </label>
+                    )}
+                    <div className="open-files">
+                        <button
+                            type="button"
+                            className="ghost-btn"
+                            onClick={() => setAbout(true)}
+                        >
+                            About
+                        </button>
+                        <button
+                            type="button"
+                            className="ghost-btn"
+                            onClick={() => folderInput.current?.click()}
+                        >
+                            Open folder…
+                        </button>
+                        <input
+                            ref={folderInput}
+                            type="file"
+                            className="sr"
+                            webkitdirectory="webkitdirectory"
+                            multiple
+                            onChange={onFolder}
+                        />
+                        <button
+                            type="button"
+                            className="ghost-btn"
+                            onClick={onClassic}
+                            title="The original img-viewer screens (ROMs, DCS sound, MKT ports)"
+                        >
+                            Classic viewer
+                        </button>
+                    </div>
+                    <label className="field">
+                        <span>
+                            Scale <b>{scale}×</b>
+                        </span>
+                        <input
+                            type="range"
+                            min={1}
+                            max={8}
+                            value={scale}
+                            onChange={(e) => setScale(Number(e.target.value))}
+                        />
+                    </label>
+                </div>
+            </header>
+
+            <aside className="list-panel">
+                <div className="modes" role="tablist">
+                    {MODES.map((m) => (
+                        <button
+                            key={m.id}
+                            type="button"
+                            role="tab"
+                            aria-selected={mode === m.id}
+                            onClick={() => setMode(m.id)}
+                        >
+                            <span className="mode-icon">{m.icon}</span>
+                            {m.label}
+                        </button>
+                    ))}
+                </div>
+                <label className="search">
+                    <span className="sr">Search names</span>
+                    <input
+                        placeholder="Search names"
+                        value={query}
+                        onChange={(e) => setQuery(e.target.value)}
+                    />
+                </label>
+                <div className="catalog">
+                    {source ? (
+                        <Catalog
+                            source={source}
+                            mode={mode}
+                            query={query.trim().toUpperCase()}
+                            open={open}
+                            libs={libs}
+                            roms={roms}
+                            romSets={romSets}
+                            ports={ports}
+                            selection={selection}
+                            onToggle={toggleGroup}
+                            onSelect={setSelection}
+                        />
+                    ) : (
+                        <p className="empty-note">
+                            Open folder… reads a folder of art and build files:
+                            IMG libraries, LOD load lists, IRW raw image files,
+                            image header tables, and BDB/BDD backgrounds.
+                            Nothing leaves your computer.
+                        </p>
+                    )}
+                </div>
+                <p className="keys">← → step · Space play · + − scale</p>
+            </aside>
+
+            <aside className="meta-panel" ref={setMetaEl} />
+
+            <main className="stage-panel">
+                {source && selection ? (
+                    <MetaTarget.Provider value={metaEl}>
+                        <StageFor
+                            source={source}
+                            selection={selection}
+                            libs={libs}
+                            roms={roms}
+                            ports={ports}
+                            scale={scale}
+                            setScale={setScale}
+                            onSelect={setSelection}
+                            onShowImage={showImage}
+                        />
+                    </MetaTarget.Provider>
+                ) : (
+                    <div className="stage-wrap stage-empty">
+                        <p>
+                            {source
+                                ? 'Pick something from the list.'
+                                : 'No folder open.'}
+                        </p>
+                    </div>
+                )}
+            </main>
+
+            {about && <About onClose={() => setAbout(false)} />}
+        </div>
+    );
+}
+
+interface CatalogProps {
+    source: SourceFolder;
+    mode: Mode;
+    query: string;
+    open: Record<string, boolean>;
+    libs: Record<string, ImageLibrary>;
+    roms: Record<string, LoadedRomSet>;
+    romSets: RomSetEntry[];
+    ports: PortsIndex | undefined;
+    selection: Selection | undefined;
+    onToggle: (path: string) => void;
+    onSelect: (s: Selection) => void;
+}
+
+function Catalog({
+    source,
+    mode,
+    query,
+    open,
+    libs,
+    roms,
+    romSets,
+    ports,
+    selection,
+    onToggle,
+    onSelect,
+}: CatalogProps) {
+    const { index } = source;
+    if (mode === 'ports') {
+        if (!ports)
+            return <p className="empty-note">Looking for port files…</p>;
+        const list = ports.entries.filter(
+            (e) => !query || e.label.toUpperCase().includes(query),
+        );
+        if (list.length === 0)
+            return (
+                <p className="empty-note">
+                    No port or sound files here. This tab reads DCS sound ROMs
+                    (.u2, u2.rom, su2.l1, .bnk, .snd4), the MKT N64 ROM, MKT PC
+                    .DAT files, MKT N64 art source (.att), UMK3 iOS and MK
+                    Advance.
+                </p>
+            );
+        const groups = new Map<string, typeof list>();
+        for (const e of list) {
+            const g = groups.get(e.group) ?? [];
+            g.push(e);
+            groups.set(e.group, g);
+        }
+        return (
+            <>
+                {[...groups].map(([group, items]) => (
+                    <div key={group}>
+                        <p className="group-label">
+                            {group} ({items.length})
+                        </p>
+                        {items.slice(0, PORT_LIST_MAX).map((e) => (
+                            <Item
+                                key={e.id}
+                                name={fileName(e.label)}
+                                sub={dirOf(e.label) || undefined}
+                                current={
+                                    selection?.kind === 'port' &&
+                                    selection.id === e.id
+                                }
+                                onClick={() =>
+                                    onSelect({ kind: 'port', id: e.id })
+                                }
+                            />
+                        ))}
+                        {items.length > PORT_LIST_MAX && (
+                            <p className="empty-note">
+                                {items.length - PORT_LIST_MAX} more: search to
+                                narrow the list.
+                            </p>
+                        )}
+                    </div>
+                ))}
+                {ports.warnings.map((w) => (
+                    <p key={w} className="empty-note bad">
+                        {w}
+                    </p>
+                ))}
+            </>
+        );
+    }
+    if (mode === 'roms') {
+        if (romSets.length === 0) {
+            return (
+                <p className="empty-note">
+                    No ROM sets in this folder. MKStudio finds a set from its
+                    chip files: Wolf unit (MK3, UMK3, WaveNet: u54/u63 program,
+                    u110-u133 graphics) or T unit (MK2, MK1 rev 5: uj12/ug12
+                    program, ug14-uj22 graphics). It also reads combined
+                    .maincpu and .gfxrom files.
+                </p>
+            );
+        }
+        return (
+            <>
+                {romSets.map((r) => {
+                    const set = roms[r.id];
+                    const isOpen = open[r.id];
+                    return (
+                        <div key={r.id}>
+                            <button
+                                type="button"
+                                className="group-label is-toggle"
+                                onClick={() => onToggle(r.id)}
+                                title={r.files.join(', ')}
+                            >
+                                {isOpen ? '▾' : '▸'} {r.label}
+                                {set ? ` (${set.sprites.length})` : ''}
+                            </button>
+                            {isOpen && !set && (
+                                <p className="empty-note">
+                                    Reading chips and scanning for image
+                                    headers…
+                                </p>
+                            )}
+                            {isOpen && set && (
+                                <RomChunks
+                                    set={set}
+                                    query={query}
+                                    open={open}
+                                    selection={selection}
+                                    onToggle={onToggle}
+                                    onSelect={onSelect}
+                                />
+                            )}
+                        </div>
+                    );
+                })}
+            </>
+        );
+    }
+    if (mode === 'backgrounds') {
+        const items = index.backgrounds.filter(
+            (b) => !query || b.key.includes(query),
+        );
+        return (
+            <GroupedList
+                groups={groupByDir(items, (b) => (b.bdb ?? b.bdd)?.path ?? '')}
+                render={(b) => (
+                    <Item
+                        key={b.key + (b.bdb?.path ?? '')}
+                        name={b.key}
+                        sub={
+                            b.bdb && b.bdd
+                                ? 'BDB + BDD'
+                                : b.bdb
+                                  ? 'BDB only (no BDD)'
+                                  : 'BDD only (no BDB)'
+                        }
+                        current={
+                            selection?.kind === 'background' &&
+                            selection.key === (b.bdb ?? b.bdd)?.path
+                        }
+                        onClick={() =>
+                            onSelect({
+                                kind: 'background',
+                                key: (b.bdb ?? b.bdd)?.path ?? '',
+                            })
+                        }
+                    />
+                )}
+                empty="No BDB/BDD backgrounds in this folder."
+            />
+        );
+    }
+    if (mode === 'lods') {
+        const items = index.byKind.lod.filter(
+            (e) => !query || e.key.includes(query),
+        );
+        return (
+            <GroupedList
+                groups={groupByDir(items, (e) => e.path)}
+                render={(e) => (
+                    <Item
+                        key={e.path}
+                        name={fileName(e.path)}
+                        current={
+                            selection?.kind === 'lod' &&
+                            selection.file === e.path
+                        }
+                        onClick={() => onSelect({ kind: 'lod', file: e.path })}
+                    />
+                )}
+                empty="No LOD files in this folder."
+            />
+        );
+    }
+    const imgs = index.byKind.img;
+    if (imgs.length === 0)
+        return <p className="empty-note">No IMG libraries in this folder.</p>;
+    return (
+        <>
+            {imgs.map((e) => {
+                const lib = libs[e.path];
+                const isOpen = open[e.path] || (query !== '' && !!lib);
+                const children: ReactNode[] = [];
+                if (lib && isOpen) {
+                    if (mode === 'images') {
+                        lib.images.forEach((im, i) => {
+                            const n = im.imageHeader.name;
+                            if (query && !n.toUpperCase().includes(query))
+                                return;
+                            children.push(
+                                <Item
+                                    // biome-ignore lint/suspicious/noArrayIndexKey: a library's entries are identified by their position
+                                    key={i}
+                                    name={n}
+                                    sub={`${im.imageHeader.xSize}×${im.imageHeader.ySize}`}
+                                    current={
+                                        selection?.kind === 'image' &&
+                                        selection.file === e.path &&
+                                        selection.index === i
+                                    }
+                                    onClick={() =>
+                                        onSelect({
+                                            kind: 'image',
+                                            file: e.path,
+                                            index: i,
+                                        })
+                                    }
+                                />,
+                            );
+                        });
+                    } else {
+                        const add = (list: SequenceScript[], script: boolean) =>
+                            list.forEach((s, i) => {
+                                if (
+                                    query &&
+                                    !s.name.toUpperCase().includes(query)
+                                )
+                                    return;
+                                children.push(
+                                    <Item
+                                        // biome-ignore lint/suspicious/noArrayIndexKey: a library's entries are identified by their position
+                                        key={`${script}${i}`}
+                                        name={s.name || `#${i}`}
+                                        sub={`${script ? 'script' : 'sequence'} · ${framesOf(s, script).length} frames`}
+                                        current={
+                                            selection?.kind === 'anim' &&
+                                            selection.file === e.path &&
+                                            selection.index === i &&
+                                            selection.script === script
+                                        }
+                                        onClick={() =>
+                                            onSelect({
+                                                kind: 'anim',
+                                                file: e.path,
+                                                index: i,
+                                                script,
+                                            })
+                                        }
+                                    />,
+                                );
+                            });
+                        add(lib.sequences, false);
+                        add(lib.scripts, true);
+                    }
+                }
+                const fileMatches =
+                    !query || e.path.toUpperCase().includes(query);
+                if (!fileMatches && children.length === 0) return null;
+                const count = lib
+                    ? mode === 'images'
+                        ? lib.images.length
+                        : lib.sequences.length + lib.scripts.length
+                    : undefined;
+                return (
+                    <div key={e.path}>
+                        <button
+                            type="button"
+                            className="group-label is-toggle"
+                            onClick={() => onToggle(e.path)}
+                            title={e.path}
+                        >
+                            {isOpen ? '▾' : '▸'} {fileName(e.path)}
+                            {count !== undefined ? ` (${count})` : ''}
+                        </button>
+                        {children}
+                    </div>
+                );
+            })}
+        </>
+    );
+}
+
+function groupByDir<T>(items: T[], pathOf: (t: T) => string): [string, T[]][] {
+    const m = new Map<string, T[]>();
+    for (const it of items) {
+        const d = dirOf(pathOf(it)) || '.';
+        m.set(d, [...(m.get(d) ?? []), it]);
+    }
+    return [...m.entries()];
+}
+
+function GroupedList<T>({
+    groups,
+    render,
+    empty,
+}: {
+    groups: [string, T[]][];
+    render: (t: T) => ReactNode;
+    empty: string;
+}) {
+    if (groups.length === 0) return <p className="empty-note">{empty}</p>;
+    return (
+        <>
+            {groups.map(([dir, items]) => (
+                <div key={dir}>
+                    <div className="group-label">
+                        {dir} ({items.length})
+                    </div>
+                    {items.map(render)}
+                </div>
+            ))}
+        </>
+    );
+}
+
+function Item({
+    name,
+    sub,
+    current,
+    onClick,
+}: {
+    name: string;
+    sub?: string;
+    current?: boolean;
+    onClick: () => void;
+}) {
+    const ref = useRef<HTMLButtonElement>(null);
+    useEffect(() => {
+        if (current) ref.current?.scrollIntoView({ block: 'nearest' });
+    }, [current]);
+    return (
+        <button
+            ref={ref}
+            type="button"
+            className={`item${current ? ' is-current' : ''}`}
+            onClick={onClick}
+        >
+            <span className="name">{name}</span>
+            {sub && <span className="sub">{sub}</span>}
+        </button>
+    );
+}
+
+interface StageProps {
+    source: SourceFolder;
+    selection: Selection;
+    libs: Record<string, ImageLibrary>;
+    roms: Record<string, LoadedRomSet>;
+    ports: PortsIndex | undefined;
+    scale: number;
+    setScale: (n: number) => void;
+    onSelect: (s: Selection) => void;
+    onShowImage: (path: string, name?: string) => void;
+}
+
+function StageFor(props: StageProps) {
+    const { selection, libs } = props;
+    if (selection.kind === 'image' || selection.kind === 'anim') {
+        const lib = libs[selection.file];
+        if (!lib)
+            return (
+                <div className="stage-wrap stage-empty">
+                    <p>Loading…</p>
+                </div>
+            );
+        return selection.kind === 'image' ? (
+            <ImageStage {...props} lib={lib} index={selection.index} />
+        ) : (
+            <AnimStage
+                {...props}
+                lib={lib}
+                index={selection.index}
+                script={selection.script}
+            />
+        );
+    }
+    if (selection.kind === 'rom') {
+        const set = props.roms[selection.set];
+        if (!set)
+            return (
+                <div className="stage-wrap stage-empty">
+                    <p>Loading…</p>
+                </div>
+            );
+        return <RomStage {...props} set={set} index={selection.index} />;
+    }
+    if (selection.kind === 'port') {
+        const entry = props.ports?.entries.find((e) => e.id === selection.id);
+        if (!entry || !props.ports) return null;
+        return (
+            <PortStage
+                src={props.source}
+                ports={props.ports}
+                entry={entry}
+                Meta={Meta}
+            />
+        );
+    }
+    if (selection.kind === 'background')
+        return <BackgroundStage {...props} path={selection.key} />;
+    return <LodStage {...props} path={selection.file} />;
+}
+
+function useKeys(handlers: Record<string, () => void>) {
+    const ref = useRef(handlers);
+    ref.current = handlers;
+    useEffect(() => {
+        const onKey = (e: KeyboardEvent) => {
+            if (
+                e.target instanceof HTMLInputElement ||
+                e.target instanceof HTMLSelectElement
+            )
+                return;
+            const h = ref.current[e.key];
+            if (h) {
+                e.preventDefault();
+                h();
+            }
+        };
+        window.addEventListener('keydown', onKey);
+        return () => window.removeEventListener('keydown', onKey);
+    }, []);
+}
+
+function StageCanvas({
+    placed,
+    bounds,
+    scale,
+    origin,
+    caption,
+    shrink,
+}: {
+    placed?: Placed;
+    bounds: Bounds;
+    scale: number;
+    origin: boolean;
+    caption?: ReactNode;
+    shrink?: boolean;
+}) {
+    const ref = useRef<HTMLCanvasElement>(null);
+    useEffect(() => {
+        const c = ref.current;
+        if (!c) return;
+        const draw = () =>
+            drawPlaced(c, placed, bounds, scale, { origin, fit: true, shrink });
+        draw();
+        const ro = new ResizeObserver(draw);
+        ro.observe(c);
+        return () => ro.disconnect();
+    }, [placed, bounds, scale, origin, shrink]);
+    return (
+        <div className="stage-wrap">
+            <canvas ref={ref} className="stage-canvas" />
+            {caption && <p className="caption">{caption}</p>}
+        </div>
+    );
+}
+
+function Filmstrip({
+    items,
+    current,
+    onPick,
+}: {
+    items: { label: string; placed?: Placed }[];
+    current: number;
+    onPick: (i: number) => void;
+}) {
+    return (
+        <div className="filmstrip">
+            {items.map((it, i) => (
+                <button
+                    // biome-ignore lint/suspicious/noArrayIndexKey: a library's entries are identified by their position
+                    key={i}
+                    type="button"
+                    className={`thumb${i === current ? ' is-current' : ''}`}
+                    onClick={() => onPick(i)}
+                >
+                    <ThumbCanvas placed={it.placed} />
+                    <span>{it.label}</span>
+                </button>
+            ))}
+        </div>
+    );
+}
+
+function ThumbCanvas({ placed }: { placed?: Placed }) {
+    const ref = useRef<HTMLCanvasElement>(null);
+    useEffect(() => {
+        if (ref.current) drawThumb(ref.current, placed);
+    }, [placed]);
+    return <canvas ref={ref} width={78} height={72} />;
+}
+
+function Meta({ children }: { children: ReactNode }) {
+    const target = useContext(MetaTarget);
+    return target ? createPortal(children, target) : null;
+}
+
+function Detail({ rows }: { rows: [string, ReactNode][] }) {
+    return (
+        <dl className="detail">
+            {rows.map(([k, v]) => (
+                <div key={k} style={{ display: 'contents' }}>
+                    <dt>{k}</dt>
+                    <dd>{v}</dd>
+                </div>
+            ))}
+        </dl>
+    );
+}
+
+const hex = (n: number, w = 4) =>
+    `0x${(n >>> 0).toString(16).toUpperCase().padStart(w, '0')}`;
+
+function Swatches({ lib, palette }: { lib: ImageLibrary; palette: number }) {
+    const p = lib.palettes[palette];
+    if (!p)
+        return (
+            <p className="muted-note">No palette {palette} in this library.</p>
+        );
+    const colors: string[] = [];
+    for (
+        let i = 0;
+        i < p.paletteHeader.numberOfColors &&
+        i * 2 + 1 < p.paletteData.byteLength;
+        i++
+    ) {
+        const c = p.paletteData.getUint16(i * 2, true);
+        colors.push(
+            `rgb(${((c >> 10) & 31) * 8},${((c >> 5) & 31) * 8},${(c & 31) * 8})`,
+        );
+    }
+    return (
+        <div className="swatch-grid" title={p.paletteHeader.name}>
+            {colors.map((c, i) => (
+                // biome-ignore lint/suspicious/noArrayIndexKey: a library's entries are identified by their position
+                <i key={i} style={{ background: c }} title={`${i}`} />
+            ))}
+        </div>
+    );
+}
+
+function ImageStage({
+    lib,
+    index,
+    scale,
+    setScale,
+    onSelect,
+    selection,
+}: StageProps & { lib: ImageLibrary; index: number }) {
+    const [origin, setOrigin] = useState(true);
+    const image = lib.images[index];
+    const placed = useMemo(
+        () => (image ? placeImage(lib, image) : undefined),
+        [lib, image],
+    );
+    const bounds = useMemo(() => boundsOf(placed ? [placed] : []), [placed]);
+    const file = selection.kind === 'image' ? selection.file : '';
+    const go = (i: number) =>
+        onSelect({
+            kind: 'image',
+            file,
+            index: (i + lib.images.length) % lib.images.length,
+        });
+    useKeys({
+        ArrowLeft: () => go(index - 1),
+        ArrowRight: () => go(index + 1),
+        '+': () => setScale(Math.min(8, scale + 1)),
+        '-': () => setScale(Math.max(1, scale - 1)),
+    });
+    const strip = useMemo(() => {
+        const from = Math.max(0, index - 6);
+        return lib.images.slice(from, from + 14).map((im, k) => ({
+            i: from + k,
+            label: im.imageHeader.name,
+            placed: placeImage(lib, im),
+        }));
+    }, [lib, index]);
+    if (!image) return null;
+    const h = image.imageHeader;
+    return (
+        <>
+            <StageCanvas
+                placed={placed}
+                bounds={bounds}
+                scale={scale}
+                origin={origin}
+                caption={
+                    <>
+                        <b>{h.name}</b> · {fileName(lib.filename)} · image{' '}
+                        {index + 1} of {lib.images.length}
+                    </>
+                }
+            />
+            <div className="transport">
+                <button type="button" onClick={() => go(index - 1)}>
+                    Prev
+                </button>
+                <button type="button" onClick={() => go(index + 1)}>
+                    Next
+                </button>
+                <label className="check">
+                    <input
+                        type="checkbox"
+                        checked={origin}
+                        onChange={(e) => setOrigin(e.target.checked)}
+                    />{' '}
+                    Animation point
+                </label>
+            </div>
+            <Filmstrip
+                items={strip}
+                current={strip.findIndex((s) => s.i === index)}
+                onPick={(k) => go(strip[k].i)}
+            />
+            <Meta>
+                <section>
+                    <h2>Image</h2>
+                    <Detail
+                        rows={[
+                            ['Name', h.name],
+                            ['Library', fileName(lib.filename)],
+                            ['Index', index],
+                            ['Size', `${h.xSize}×${h.ySize}`],
+                            ['Anim point', `${h.xOffset}, ${h.yOffset}`],
+                            [
+                                'Palette',
+                                `${h.palette} · ${lib.palettes[h.palette]?.paletteHeader.name ?? '—'}`,
+                            ],
+                            ['Flags', hex(h.flags)],
+                            ['Frame', h.frameNumber ?? '—'],
+                            ['Data at', hex(h.imageDataOffset, 6)],
+                        ]}
+                    />
+                </section>
+                <section>
+                    <h2>Palette</h2>
+                    <Swatches lib={lib} palette={h.palette} />
+                </section>
+                <section>
+                    <h2>Library</h2>
+                    <Detail
+                        rows={[
+                            ['Version', hex(lib.libraryHeader.version, 3)],
+                            ['Images', lib.images.length],
+                            ['Palettes', lib.palettes.length],
+                            ['Sequences', lib.sequences.length],
+                            ['Scripts', lib.scripts.length],
+                        ]}
+                    />
+                </section>
+            </Meta>
+        </>
+    );
+}
+
+function AnimStage({
+    lib,
+    index,
+    script,
+    scale,
+    setScale,
+}: StageProps & { lib: ImageLibrary; index: number; script: boolean }) {
+    const seq = (script ? lib.scripts : lib.sequences)[index];
+    const frames = useMemo(
+        () => (seq ? framesOf(seq, script) : []),
+        [seq, script],
+    );
+    const placedAll = useMemo(
+        () => frames.map((f) => (seq ? placeFrame(lib, seq, f) : undefined)),
+        [lib, seq, frames],
+    );
+    const bounds = useMemo(
+        () => boundsOf(placedAll.filter((p): p is Placed => !!p)),
+        [placedAll],
+    );
+    const [step, setStep] = useState(0);
+    const [playing, setPlaying] = useState(true);
+    const [origin, setOrigin] = useState(false);
+    const [hz, setHz] = useState(DEFAULT_TICK_HZ);
+    // biome-ignore lint/correctness/useExhaustiveDependencies: restart at step 1 whenever the animation changes
+    useEffect(() => setStep(0), [seq]);
+    useEffect(() => {
+        if (!playing || frames.length === 0) return;
+        const ticks = Math.max(1, frames[step % frames.length]?.ticks ?? 1);
+        const t = setTimeout(
+            () => setStep((s) => (s + 1) % frames.length),
+            (ticks * 1000) / hz,
+        );
+        return () => clearTimeout(t);
+    }, [playing, step, frames, hz]);
+    const go = (i: number) => {
+        setPlaying(false);
+        setStep((i + frames.length) % Math.max(1, frames.length));
+    };
+    useKeys({
+        ArrowLeft: () => go(step - 1),
+        ArrowRight: () => go(step + 1),
+        ' ': () => setPlaying((p) => !p),
+        '+': () => setScale(Math.min(8, scale + 1)),
+        '-': () => setScale(Math.max(1, scale - 1)),
+    });
+    if (!seq) return null;
+    const cur = frames[step];
+    return (
+        <>
+            <StageCanvas
+                placed={placedAll[step]}
+                bounds={bounds}
+                scale={scale}
+                origin={origin}
+                caption={
+                    <>
+                        <b>{seq.name}</b> · {script ? 'script' : 'sequence'} ·
+                        step {step + 1} of {frames.length}
+                    </>
+                }
+            />
+            <div className="transport">
+                <button type="button" onClick={() => go(step - 1)}>
+                    Prev
+                </button>
+                <button
+                    type="button"
+                    className="play"
+                    onClick={() => setPlaying((p) => !p)}
+                >
+                    {playing ? 'Pause' : 'Play'}
+                </button>
+                <button type="button" onClick={() => go(step + 1)}>
+                    Next
+                </button>
+                <label className="check">
+                    <input
+                        type="checkbox"
+                        checked={origin}
+                        onChange={(e) => setOrigin(e.target.checked)}
+                    />{' '}
+                    Origin
+                </label>
+                <label className="field slim">
+                    <span>
+                        Ticks/s <b>{hz}</b>
+                    </span>
+                    <input
+                        type="range"
+                        min={10}
+                        max={120}
+                        step={0.1}
+                        value={hz}
+                        onChange={(e) => setHz(Number(e.target.value))}
+                    />
+                </label>
+            </div>
+            <Filmstrip
+                items={frames.map((f, i) => ({
+                    label: `${i + 1} · ${f.ticks}t`,
+                    placed: placedAll[i],
+                }))}
+                current={step}
+                onPick={go}
+            />
+            <Meta>
+                <section>
+                    <h2>{script ? 'Script' : 'Sequence'}</h2>
+                    <Detail
+                        rows={[
+                            ['Name', seq.name],
+                            ['Library', fileName(lib.filename)],
+                            ['Frames', frames.length],
+                            [
+                                'Total ticks',
+                                frames.reduce((n, f) => n + f.ticks, 0),
+                            ],
+                            ['Start', `${seq.startX}, ${seq.startY}`],
+                        ]}
+                    />
+                </section>
+                {cur?.image && (
+                    <section>
+                        <h2>Step {step + 1}</h2>
+                        <Detail
+                            rows={[
+                                ['Image', cur.image.imageHeader.name],
+                                ['Ticks', cur.ticks],
+                                ['Delta', `${cur.deltaX}, ${cur.deltaY}`],
+                                [
+                                    'Size',
+                                    `${cur.image.imageHeader.xSize}×${cur.image.imageHeader.ySize}`,
+                                ],
+                                [
+                                    'Anim point',
+                                    `${cur.image.imageHeader.xOffset}, ${cur.image.imageHeader.yOffset}`,
+                                ],
+                            ]}
+                        />
+                    </section>
+                )}
+                <section className="about">
+                    <h2>Timing</h2>
+                    <p>
+                        Each step stays on screen for its tick count. Ticks/s
+                        sets how fast a tick is; the default is close to the
+                        arcade's frame rate.
+                    </p>
+                </section>
+            </Meta>
+        </>
+    );
+}
+
+function BackgroundStage({
+    source,
+    path,
+    scale,
+}: StageProps & { path: string }) {
+    const pair = source.index.backgrounds.find(
+        (b) => (b.bdb ?? b.bdd)?.path === path,
+    );
+    const [data, setData] = useState<{ bdb: BdbFile; bdd: BddFile }>();
+    const [error, setError] = useState<string>();
+    const [hidden, setHidden] = useState<Record<string, boolean>>({});
+    const [flips, setFlips] = useState(true);
+    useEffect(() => {
+        setData(undefined);
+        setError(undefined);
+        setHidden({});
+        if (!pair?.bdb || !pair.bdd) return;
+        loadBackground(source, pair.bdb, pair.bdd).then(setData, (e) =>
+            setError(String(e)),
+        );
+    }, [source, pair]);
+    const rendered = useMemo(() => {
+        if (!data) return undefined;
+        const modules = data.bdb.modules
+            .map((m) => m.name)
+            .filter((n) => !hidden[n]);
+        return renderBackground(data.bdb, data.bdd, {
+            modules,
+            applyFlips: flips,
+            crop: true,
+        });
+    }, [data, hidden, flips]);
+    const placed = useMemo<Placed | undefined>(
+        () =>
+            rendered
+                ? {
+                      image: new ImageData(
+                          rendered.rgba,
+                          rendered.width,
+                          rendered.height,
+                      ),
+                      x: 0,
+                      y: 0,
+                  }
+                : undefined,
+        [rendered],
+    );
+    const bounds = useMemo(() => boundsOf(placed ? [placed] : []), [placed]);
+    if (!pair) return null;
+    if (!pair.bdb || !pair.bdd) {
+        return (
+            <div className="stage-wrap stage-empty">
+                <p>
+                    {pair.key} needs both a BDB and a BDD file; only one is in
+                    the folder.
+                </p>
+            </div>
+        );
+    }
+    if (error)
+        return (
+            <div className="stage-wrap stage-empty">
+                <p>
+                    Could not read {pair.key}: {error}
+                </p>
+            </div>
+        );
+    if (!data || !rendered)
+        return (
+            <div className="stage-wrap stage-empty">
+                <p>Loading…</p>
+            </div>
+        );
+    return (
+        <>
+            <StageCanvas
+                placed={placed}
+                bounds={bounds}
+                scale={Math.max(1, Math.round(scale / 2))}
+                origin={false}
+                shrink
+                caption={
+                    <>
+                        <b>{data.bdb.name}</b> · {rendered.width}×
+                        {rendered.height} drawn · {data.bdb.blocks.length}{' '}
+                        blocks
+                    </>
+                }
+            />
+            <div className="transport">
+                <label className="check">
+                    <input
+                        type="checkbox"
+                        checked={flips}
+                        onChange={(e) => setFlips(e.target.checked)}
+                    />{' '}
+                    Apply block flips
+                </label>
+            </div>
+            <Meta>
+                <section>
+                    <h2>Background</h2>
+                    <Detail
+                        rows={[
+                            ['Name', data.bdb.name],
+                            [
+                                'Size',
+                                `${data.bdb.xSize}×${data.bdb.ySize}×${data.bdb.zSize}`,
+                            ],
+                            ['Modules', data.bdb.modules.length],
+                            ['Blocks', data.bdb.blocks.length],
+                            ['Images', data.bdd.images.length],
+                            ['Palettes', data.bdd.palettes.length],
+                            [
+                                'Missing',
+                                rendered.missing.length
+                                    ? rendered.missing
+                                          .map((m) => hex(m, 2))
+                                          .join(' ')
+                                    : 'none',
+                            ],
+                        ]}
+                    />
+                </section>
+                <section>
+                    <h2>Modules</h2>
+                    {data.bdb.modules.map((m) => (
+                        <label key={m.name} className="check module-check">
+                            <input
+                                type="checkbox"
+                                checked={!hidden[m.name]}
+                                onChange={(e) =>
+                                    setHidden((h) => ({
+                                        ...h,
+                                        [m.name]: !e.target.checked,
+                                    }))
+                                }
+                            />
+                            <span className="mono">{m.name}</span>
+                            <small>
+                                x {m.left}–{m.right} · y {m.top}–{m.bottom}
+                            </small>
+                        </label>
+                    ))}
+                </section>
+                {[...data.bdb.warnings, ...data.bdd.warnings].length > 0 && (
+                    <section className="about">
+                        <h2>Warnings</h2>
+                        {[...data.bdb.warnings, ...data.bdd.warnings].map(
+                            (w) => (
+                                <p key={w}>{w}</p>
+                            ),
+                        )}
+                    </section>
+                )}
+            </Meta>
+        </>
+    );
+}
+
+function LodStage({
+    source,
+    path,
+    onShowImage,
+}: StageProps & { path: string }) {
+    const entry = source.index.entries.find((e) => e.path === path);
+    const [lod, setLod] = useState<LodFile>();
+    const [check, setCheck] = useState<
+        Record<string, { found: number; missing: string[] }>
+    >({});
+    useEffect(() => {
+        setLod(undefined);
+        setCheck({});
+        if (entry) loadLod(source, entry).then(setLod);
+    }, [source, entry]);
+    const groups = useMemo(
+        () => (lod ? [...lodImagesByLibrary(lod).entries()] : []),
+        [lod],
+    );
+    const resolveLib = useCallback(
+        (key: string): FolderEntry | undefined => {
+            const lib = lod?.libraries.find((l) => l.key === key);
+            return lib ? source.index.resolve(lib.path, 'img') : undefined;
+        },
+        [lod, source],
+    );
+    const runCheck = useCallback(async () => {
+        const out: Record<string, { found: number; missing: string[] }> = {};
+        for (const [key, names] of groups) {
+            const f = resolveLib(key);
+            if (!f) continue;
+            const lib = await loadImg(source, f);
+            const have = new Set(
+                lib.images.map((i) => i.imageHeader.name.toUpperCase()),
+            );
+            const missing = names.filter((n) => !have.has(n.toUpperCase()));
+            out[key] = { found: names.length - missing.length, missing };
+        }
+        setCheck(out);
+    }, [groups, resolveLib, source]);
+    if (!entry) return null;
+    if (!lod)
+        return (
+            <div className="stage-wrap stage-empty">
+                <p>Loading…</p>
+            </div>
+        );
+    const total = groups.reduce((n, [, l]) => n + l.length, 0);
+    const unresolved = groups.filter(([k]) => !resolveLib(k)).length;
+    return (
+        <>
+            <div className="stage-wrap stage-table">
+                <table>
+                    <thead>
+                        <tr>
+                            <th>Library</th>
+                            <th>Images</th>
+                            <th>In folder</th>
+                            <th>Names found</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {groups.map(([key, names]) => {
+                            const f = resolveLib(key);
+                            const c = check[key];
+                            return (
+                                <tr key={key}>
+                                    <td className="mono">
+                                        {f ? (
+                                            <button
+                                                type="button"
+                                                className="link"
+                                                onClick={() =>
+                                                    onShowImage(
+                                                        f.path,
+                                                        names[0],
+                                                    )
+                                                }
+                                            >
+                                                {key}
+                                            </button>
+                                        ) : (
+                                            key
+                                        )}
+                                    </td>
+                                    <td>{names.length}</td>
+                                    <td>
+                                        {f ? (
+                                            f.path
+                                        ) : (
+                                            <span className="bad">
+                                                not found
+                                            </span>
+                                        )}
+                                    </td>
+                                    <td>
+                                        {c ? (
+                                            c.missing.length ? (
+                                                <span
+                                                    className="bad"
+                                                    title={c.missing.join(', ')}
+                                                >
+                                                    {c.found} ·{' '}
+                                                    {c.missing.length} missing
+                                                </span>
+                                            ) : (
+                                                <span className="good">
+                                                    all {c.found}
+                                                </span>
+                                            )
+                                        ) : (
+                                            '—'
+                                        )}
+                                    </td>
+                                </tr>
+                            );
+                        })}
+                    </tbody>
+                </table>
+            </div>
+            <div className="transport">
+                <button
+                    type="button"
+                    className="play"
+                    onClick={() => void runCheck()}
+                >
+                    Check names
+                </button>
+                <span className="muted-note">
+                    Opens each library and checks that every image the LOD names
+                    is in it.
+                </span>
+            </div>
+            <Meta>
+                <section>
+                    <h2>Load file</h2>
+                    <Detail
+                        rows={[
+                            ['File', fileName(path)],
+                            ['Libraries', lod.libraries.length],
+                            ['Images', total],
+                            ['Not in folder', unresolved],
+                            ['Backgrounds', lod.backgrounds.length],
+                            ['Header', lod.headerLayout ?? '—'],
+                        ]}
+                    />
+                </section>
+                {lod.headerLayout && (
+                    <section className="about">
+                        <h2>Header layout</h2>
+                        <p className="mono">{lod.headerLayout}</p>
+                    </section>
+                )}
+                {lod.backgrounds.length > 0 && (
+                    <section>
+                        <h2>Backgrounds</h2>
+                        {lod.backgrounds.map((b) => (
+                            <p key={b} className="mono small">
+                                {b}{' '}
+                                {source.index.resolve(b, 'bdb')
+                                    ? ''
+                                    : '(not in folder)'}
+                            </p>
+                        ))}
+                    </section>
+                )}
+                {lod.warnings.length > 0 && (
+                    <section className="about">
+                        <h2>Warnings</h2>
+                        {lod.warnings.map((w) => (
+                            <p key={w}>{w}</p>
+                        ))}
+                    </section>
+                )}
+            </Meta>
+        </>
+    );
+}
+
+function About({ onClose }: { onClose: () => void }) {
+    useEffect(() => {
+        const onKey = (e: KeyboardEvent) => {
+            if (e.key === 'Escape') onClose();
+        };
+        window.addEventListener('keydown', onKey);
+        return () => window.removeEventListener('keydown', onKey);
+    }, [onClose]);
+    return (
+        <div className="modal-scrim">
+            <div className="modal" role="dialog" aria-label="About MKStudio">
+                <h2>MKStudio</h2>
+                <p>
+                    A viewer for Midway TMS34010-era art and build files. It
+                    reads a source folder in your browser; nothing is uploaded.
+                </p>
+                <p>
+                    Built on{' '}
+                    <a href="https://github.com/tinktinp/img-viewer">
+                        img-viewer
+                    </a>{' '}
+                    by tinktinp (ISC licence), whose parsers and ROM, DCS sound
+                    and port viewers are all here; Classic viewer opens them.
+                    The layout follows abdulahmad&apos;s NHL9X Studio.
+                </p>
+                <button type="button" className="ghost-btn" onClick={onClose}>
+                    Close
+                </button>
+            </div>
+        </div>
+    );
+}
+
+function romName(set: LoadedRomSet, i: number) {
+    return set.names[i]?.label ?? hex(set.sprites[i].metaAddr, 6);
+}
+
+function RomChunks({
+    set,
+    query,
+    open,
+    selection,
+    onToggle,
+    onSelect,
+}: {
+    set: LoadedRomSet;
+    query: string;
+    open: Record<string, boolean>;
+    selection: Selection | undefined;
+    onToggle: (key: string) => void;
+    onSelect: (s: Selection) => void;
+}) {
+    const id = set.entry.id;
+    const chunks: ReactNode[] = [];
+    for (let c = 0; c < set.groups.length; c++) {
+        const { from, to, label } = set.groups[c];
+        const key = `${id}#${c}`;
+        const items: ReactNode[] = [];
+        const selectedHere =
+            selection?.kind === 'rom' &&
+            selection.set === id &&
+            selection.index >= from &&
+            selection.index < to;
+        const isOpen = open[key] || selectedHere || query !== '';
+        if (isOpen) {
+            for (let i = from; i < to; i++) {
+                const name = romName(set, i);
+                if (query && !name.toUpperCase().includes(query)) continue;
+                const m = set.sprites[i];
+                const named = set.names[i];
+                items.push(
+                    <Item
+                        key={i}
+                        name={name}
+                        sub={`${named ? `${hex(m.metaAddr, 6)} · ` : ''}${m.width}×${m.height} · ${m.bpp || 8} bpp${m.zcom ? ' · packed' : ''}`}
+                        current={
+                            selection?.kind === 'rom' &&
+                            selection.set === id &&
+                            selection.index === i
+                        }
+                        onClick={() =>
+                            onSelect({ kind: 'rom', set: id, index: i })
+                        }
+                    />,
+                );
+            }
+            if (query && items.length === 0) continue;
+        }
+        chunks.push(
+            <div key={key}>
+                <button
+                    type="button"
+                    className="group-label is-toggle is-sub"
+                    onClick={() => onToggle(key)}
+                >
+                    {isOpen ? '▾' : '▸'} {fileName(label)} ({to - from})
+                </button>
+                {items}
+            </div>,
+        );
+    }
+    return <>{chunks}</>;
+}
+
+function placeRomSprite(set: LoadedRomSet, i: number): Placed | undefined {
+    const image = romSpriteImage(set, i);
+    if (!image) return undefined;
+    const m = set.sprites[i];
+    return { image, x: -m.xOffset, y: -m.yOffset };
+}
+
+function RomStage({
+    set,
+    index,
+    scale,
+    setScale,
+    onSelect,
+}: StageProps & { set: LoadedRomSet; index: number }) {
+    const [origin, setOrigin] = useState(true);
+    const placed = useMemo(() => placeRomSprite(set, index), [set, index]);
+    const bounds = useMemo(() => boundsOf(placed ? [placed] : []), [placed]);
+    const n = set.sprites.length;
+    const go = (i: number) =>
+        onSelect({ kind: 'rom', set: set.entry.id, index: (i + n) % n });
+    useKeys({
+        ArrowLeft: () => go(index - 1),
+        ArrowRight: () => go(index + 1),
+        '+': () => setScale(Math.min(8, scale + 1)),
+        '-': () => setScale(Math.max(1, scale - 1)),
+    });
+    const strip = useMemo(() => {
+        const from = Math.max(0, index - 6);
+        const to = Math.min(set.sprites.length, from + 14);
+        const out: { i: number; label: string; placed?: Placed }[] = [];
+        for (let i = from; i < to; i++)
+            out.push({
+                i,
+                label: romName(set, i),
+                placed: placeRomSprite(set, i),
+            });
+        return out;
+    }, [set, index]);
+    const m = set.sprites[index];
+    if (!m) return null;
+    const palette = set.paletteOf[index];
+    return (
+        <>
+            <StageCanvas
+                placed={placed}
+                bounds={bounds}
+                scale={scale}
+                origin={origin}
+                caption={
+                    <>
+                        <b>{romName(set, index)}</b> · {set.entry.label} ·
+                        header {index + 1} of {n}
+                        {placed ? '' : ' · could not decode'}
+                    </>
+                }
+            />
+            <div className="transport">
+                <button type="button" onClick={() => go(index - 1)}>
+                    Prev
+                </button>
+                <button type="button" onClick={() => go(index + 1)}>
+                    Next
+                </button>
+                <label className="check">
+                    <input
+                        type="checkbox"
+                        checked={origin}
+                        onChange={(e) => setOrigin(e.target.checked)}
+                    />{' '}
+                    Animation point
+                </label>
+            </div>
+            <Filmstrip
+                items={strip}
+                current={strip.findIndex((s) => s.i === index)}
+                onPick={(k) => go(strip[k].i)}
+            />
+            <Meta>
+                <section>
+                    <h2>Image header</h2>
+                    <Detail
+                        rows={[
+                            [
+                                'Name',
+                                set.names[index]
+                                    ? `${set.names[index]?.label} (from your ${set.names[index]?.file})`
+                                    : 'unnamed (open the source folder with the image header tables to see names)',
+                            ],
+                            ['At', `${hex(m.metaAddr, 6)} in program`],
+                            ['Size', `${m.width}×${m.height}`],
+                            ['Anim point', `${m.xOffset}, ${m.yOffset}`],
+                            ['Graphics', `bit ${hex(m.pointer, 8)}`],
+                            ['Bits/pixel', m.bpp || 8],
+                            [
+                                'Packed',
+                                m.zcom
+                                    ? `yes · lead ×${1 << m.lmult} · trail ×${1 << m.tmult}`
+                                    : 'no',
+                            ],
+                            [
+                                'Palette',
+                                palette !== undefined
+                                    ? `${hex(palette, 6)} in program${m.paletteAddr ? '' : ' (from an earlier header)'}`
+                                    : 'none found',
+                            ],
+                        ]}
+                    />
+                </section>
+                <section className="about">
+                    <h2>How these are found</h2>
+                    <p>
+                        No LOD is needed. The program ROM is scanned for headers
+                        whose graphics address falls inside the graphics ROMs
+                        and whose size and animation point look sane
+                        (img-viewer&apos;s scanner), so a few entries can be
+                        false hits.
+                    </p>
+                </section>
+                <section>
+                    <h2>ROM set</h2>
+                    <Detail
+                        rows={[
+                            ['Files', set.entry.files.length],
+                            [
+                                'Program',
+                                `${(set.program.length / 1024) | 0} KB`,
+                            ],
+                            [
+                                'Graphics',
+                                `${(set.gfx.length / 1048576).toFixed(1)} MB`,
+                            ],
+                            ['Headers', n],
+                        ]}
+                    />
+                    {set.warnings.map((w) => (
+                        <p key={w} className="muted-note">
+                            {w}
+                        </p>
+                    ))}
+                </section>
+            </Meta>
+        </>
+    );
+}
