@@ -1,3 +1,4 @@
+import { nameSoundStreams, type SoundRegion } from '@mkstudio/formats';
 import DcsDecoder from '@tinktinp/dcs-decoder';
 
 import { BasePluginItem, type PluginItem } from '../../plugin/plugin';
@@ -32,6 +33,10 @@ export class DcsItem
     decoder: InstanceType<typeof DcsDecoder.DCSDecoderWasm>;
     itemInfo?: DcsItemInfo;
     itemInfoPromise?: Promise<DcsItemInfo>;
+    /** Region rows from the user's own sound build lists (.LST/.LOC), if any. */
+    soundRegions?: SoundRegion[];
+    /** Stream address to the region it matched (filled on load). */
+    streamNames = new Map<number, SoundRegion>();
 
     constructor({ id, label, roms, dcsType }: DcsItemProps) {
         super();
@@ -56,6 +61,13 @@ export class DcsItem
         this.itemInfo = await this.itemInfoPromise;
 
         const { streams, sig } = this.itemInfo;
+        if (this.dcsType === 'romset' && this.soundRegions?.length) {
+            const infos = streams.map((address) => {
+                const { nFrames, nBytes } = this.decoder.getStreamInfo(address);
+                return { address, frames: nFrames, bytes: nBytes };
+            });
+            this.streamNames = nameSoundStreams(infos, this.soundRegions);
+        }
 
         this.dispatchElementsLoaded([
             {

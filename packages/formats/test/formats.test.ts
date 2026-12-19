@@ -19,6 +19,7 @@ import {
     locateTables,
     lodImagesByLibrary,
     looksLikeWolfSet,
+    nameSoundStreams,
     parseBdb,
     parseBdd,
     parseCue,
@@ -26,6 +27,7 @@ import {
     parseIhdr,
     parseIrw,
     parseLod,
+    parseSoundList,
     readImgLibrary,
     readZipEntry,
     renderBackground,
@@ -638,5 +640,52 @@ describe('strike tables', () => {
             width: 41,
             height: 30,
         });
+    });
+});
+
+describe('sound lists', () => {
+    // Made-up regions in both list layouts; addresses differ from the "ROM".
+    const lst = [
+        'File                    Length    Length',
+        'Name        Address     bytes     frames    seconds',
+        'ALPHA       0x50E10E       744        49    0:00.376  15.816   X',
+        'BRAVO       0x50E3F6       976        52    0:00.399  19.551   X',
+    ].join('\n');
+    const loc = [
+        "'U3.ROM', 0x100000,0x7400,0xA25E",
+        "CHARLIE ,    0x00000E,     8398,       171, 'X -v3.50 '",
+        "DELTA   ,    0x0020DC,     8398,       171, 'X -v3.25 '",
+    ].join('\n');
+
+    it('reads .LST and .LOC rows', () => {
+        const r = [...parseSoundList(lst, 'a.lst'), ...parseSoundList(loc)];
+        expect(r.map((x) => x.name)).toEqual([
+            'ALPHA',
+            'BRAVO',
+            'CHARLIE',
+            'DELTA',
+        ]);
+        expect(r[0]).toMatchObject({
+            address: 0x50e10e,
+            bytes: 744,
+            frames: 49,
+            file: 'a.lst',
+        });
+    });
+
+    it('names streams by frames and stored length, unique only', () => {
+        const regions = [...parseSoundList(lst), ...parseSoundList(loc)];
+        const names = nameSoundStreams(
+            [
+                { address: 0x20e64, frames: 49, bytes: 743 },
+                { address: 0x2114c, frames: 52, bytes: 975 },
+                { address: 0x100000, frames: 171, bytes: 8398 },
+            ],
+            regions,
+        );
+        expect(names.get(0x20e64)?.name).toBe('ALPHA');
+        expect(names.get(0x2114c)?.name).toBe('BRAVO');
+        // Two regions fit: left unnamed.
+        expect(names.has(0x100000)).toBe(false);
     });
 });

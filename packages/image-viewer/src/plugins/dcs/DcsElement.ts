@@ -39,6 +39,8 @@ function streamGetName(props: DcsElementAudioProps) {
     const { streamId, streamIdx } = props;
 
     if (props.item.dcsType === 'romset') {
+        const region = props.item.streamNames.get(streamId);
+        if (region) return `${region.name} · #${streamIdx}`;
         return `Stream #${streamIdx} ${toHex(streamId)}`;
     } else {
         const { rawStreamPointer } =
