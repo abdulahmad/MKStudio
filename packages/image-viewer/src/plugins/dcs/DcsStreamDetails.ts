@@ -59,9 +59,27 @@ export async function dcsStreamDetails(
               },
           ];
 
+    const region =
+        dcsType === 'romset' ? item.streamNames.get(el.streamId) : undefined;
+    const nameSection = region
+        ? [
+              { key: 'name', header: 'Original name', data: region.name },
+              ...(region.file
+                  ? [
+                        {
+                            key: 'nameFrom',
+                            header: 'Name from',
+                            data: region.file,
+                        },
+                    ]
+                  : []),
+          ]
+        : [];
+
     return {
         caption: 'Stream Details',
         row: [
+            ...nameSection,
             {
                 key: 'streamIdx',
                 header: 'Stream #',
