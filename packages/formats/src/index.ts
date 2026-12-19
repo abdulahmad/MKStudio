@@ -10,5 +10,6 @@ export * from './irw';
 export * from './lod';
 export * from './names';
 export * from './rom';
+export * from './strikes';
 export { baseName, extOf, latin1, stemKey } from './text';
 export * from './zip';

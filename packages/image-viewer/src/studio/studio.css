@@ -596,3 +596,17 @@
     font-size: 13px;
     max-width: 280px;
 }
+.studio .box-pick {
+    display: grid;
+    gap: 6px;
+    margin-top: 8px;
+    font-size: 12px;
+}
+.studio .box-pick select {
+    background: var(--raise);
+    color: var(--text);
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    padding: 3px 6px;
+    max-width: 220px;
+}

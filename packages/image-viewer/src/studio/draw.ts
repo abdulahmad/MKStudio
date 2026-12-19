@@ -76,6 +76,15 @@ export function placeFrame(
     );
 }
 
+/** A box to outline over the picture, relative to the origin. */
+export interface Box {
+    left: number;
+    top: number;
+    width: number;
+    height: number;
+    color: string;
+}
+
 export interface Bounds {
     left: number;
     top: number;
@@ -106,7 +115,12 @@ export function drawPlaced(
     placed: Placed | undefined,
     bounds: Bounds,
     scale: number,
-    options: { origin?: boolean; fit?: boolean; shrink?: boolean } = {},
+    options: {
+        origin?: boolean;
+        fit?: boolean;
+        shrink?: boolean;
+        boxes?: Box[];
+    } = {},
 ) {
     const ctx = canvas.getContext('2d');
     if (!ctx || !scratch) return;
@@ -139,6 +153,15 @@ export function drawPlaced(
             placed.image.width * s,
             placed.image.height * s,
         );
+    }
+    for (const b of options.boxes ?? []) {
+        ctx.strokeStyle = b.color;
+        ctx.fillStyle = `${b.color}33`;
+        ctx.lineWidth = 2;
+        const x = ox + b.left * s;
+        const y = oy + b.top * s;
+        ctx.fillRect(x, y, b.width * s, b.height * s);
+        ctx.strokeRect(x, y, b.width * s, b.height * s);
     }
     if (options.origin) {
         ctx.strokeStyle = '#f0b429';

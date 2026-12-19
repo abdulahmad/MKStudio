@@ -7,6 +7,7 @@ import {
     type BdbFile,
     type BddFile,
     type FolderEntry,
+    findStrikeTable,
     type ImageLibrary,
     type LodFile,
     lodImagesByLibrary,
@@ -27,6 +28,7 @@ import {
 import { createPortal } from 'react-dom';
 import {
     type Bounds,
+    type Box,
     boundsOf,
     drawPlaced,
     drawThumb,
@@ -833,6 +835,7 @@ function StageCanvas({
     origin,
     caption,
     shrink,
+    boxes,
 }: {
     placed?: Placed;
     bounds: Bounds;
@@ -840,18 +843,24 @@ function StageCanvas({
     origin: boolean;
     caption?: ReactNode;
     shrink?: boolean;
+    boxes?: Box[];
 }) {
     const ref = useRef<HTMLCanvasElement>(null);
     useEffect(() => {
         const c = ref.current;
         if (!c) return;
         const draw = () =>
-            drawPlaced(c, placed, bounds, scale, { origin, fit: true, shrink });
+            drawPlaced(c, placed, bounds, scale, {
+                origin,
+                fit: true,
+                shrink,
+                boxes,
+            });
         draw();
         const ro = new ResizeObserver(draw);
         ro.observe(c);
         return () => ro.disconnect();
-    }, [placed, bounds, scale, origin, shrink]);
+    }, [placed, bounds, scale, origin, shrink, boxes]);
     return (
         <div className="stage-wrap">
             <canvas ref={ref} className="stage-canvas" />
@@ -1667,6 +1676,59 @@ function placeRomSprite(set: LoadedRomSet, i: number): Placed | undefined {
     return { image, x: -m.xOffset, y: -m.yOffset };
 }
 
+/** Fighter numbers in the strike table (the games' character numbers). */
+const MK3_FIGHTERS = [
+    'Kano',
+    'Sonya',
+    'Jax',
+    'Nightwolf',
+    'Sub-Zero',
+    'Stryker',
+    'Sindel',
+    'Sektor',
+    'Cyrax',
+    'Kung Lao',
+    'Kabal',
+    'Sheeva',
+    'Shang Tsung',
+    'Liu Kang',
+    'Smoke',
+    'Motaro',
+    'Shao Kahn',
+    'Kano (spare)',
+    'Kano (spare)',
+];
+const UMK3_FIGHTERS = [
+    ...MK3_FIGHTERS.slice(0, 15),
+    'Kitana',
+    'Jade',
+    'Mileena',
+    'Scorpion',
+    'Reptile',
+    'Ermac',
+    'Classic Sub-Zero',
+    'Human Smoke',
+    'Noob Saibot',
+    'Motaro',
+    'Shao Kahn',
+];
+function fighterNames(count: number): string[] {
+    return count === MK3_FIGHTERS.length
+        ? MK3_FIGHTERS
+        : count === UMK3_FIGHTERS.length
+          ? UMK3_FIGHTERS
+          : [];
+}
+function fighterLabel(i: number, count: number) {
+    const name = fighterNames(count)[i];
+    return name ? `${i} · ${name}` : `Fighter ${i}`;
+}
+/** Picks the fighter whose name a clean-room group starts with. */
+function fighterIndex(group: string | undefined, count: number) {
+    if (!group) return -1;
+    return fighterNames(count).findIndex((n) => group.startsWith(n));
+}
+
 function RomStage({
     set,
     index,
@@ -1676,7 +1738,54 @@ function RomStage({
 }: StageProps & { set: LoadedRomSet; index: number }) {
     const [origin, setOrigin] = useState(true);
     const placed = useMemo(() => placeRomSprite(set, index), [set, index]);
-    const bounds = useMemo(() => boundsOf(placed ? [placed] : []), [placed]);
+    // Boxes: the hurt box is the picture's own extent (the game tests the
+    // bounds of the fighter's current image); hit boxes come from the
+    // strike table, found in the program ROM by its shape.
+    const strikes = useMemo(
+        () =>
+            set.entry.kind === 'wolf'
+                ? findStrikeTable(set.program)
+                : undefined,
+        [set],
+    );
+    const [hurt, setHurt] = useState(false);
+    const [fighter, setFighter] = useState(-1);
+    const [strike, setStrike] = useState(-1);
+    const groupName = set.clean[index]?.group;
+    const guess = fighterIndex(groupName, strikes?.fighters.length ?? 0);
+    const f = fighter >= 0 ? fighter : guess;
+    const strikeList = f >= 0 ? strikes?.fighters[f]?.strikes : undefined;
+    const hit = strikeList?.find((x) => x.index === strike);
+    const boxes = useMemo(() => {
+        const out: Box[] = [];
+        if (hurt && placed)
+            out.push({
+                left: placed.x,
+                top: placed.y,
+                width: placed.image.width,
+                height: placed.image.height,
+                color: '#3fb950',
+            });
+        if (hit)
+            out.push({
+                left: hit.x - hit.width,
+                top: hit.y,
+                width: hit.width,
+                height: hit.height,
+                color: '#f85149',
+            });
+        return out;
+    }, [hurt, placed, hit]);
+    const bounds = useMemo(() => {
+        const b = boundsOf(placed ? [placed] : []);
+        for (const x of boxes) {
+            b.left = Math.min(b.left, x.left);
+            b.top = Math.min(b.top, x.top);
+            b.right = Math.max(b.right, x.left + x.width);
+            b.bottom = Math.max(b.bottom, x.top + x.height);
+        }
+        return b;
+    }, [placed, boxes]);
     const n = set.sprites.length;
     const go = (i: number) =>
         onSelect({ kind: 'rom', set: set.entry.id, index: (i + n) % n });
@@ -1708,6 +1817,7 @@ function RomStage({
                 bounds={bounds}
                 scale={scale}
                 origin={origin}
+                boxes={boxes}
                 caption={
                     <>
                         <b>{romName(set, index)}</b> · {set.entry.label} ·
@@ -1774,6 +1884,75 @@ function RomStage({
                             ],
                         ]}
                     />
+                </section>
+                <section>
+                    <h2>Boxes</h2>
+                    <label className="check">
+                        <input
+                            type="checkbox"
+                            checked={hurt}
+                            onChange={(e) => setHurt(e.target.checked)}
+                        />
+                        Hurt box (the image's extent)
+                    </label>
+                    {strikes ? (
+                        <div className="box-pick">
+                            <label>
+                                Fighter{' '}
+                                <select
+                                    value={f}
+                                    onChange={(e) => {
+                                        setFighter(Number(e.target.value));
+                                        setStrike(-1);
+                                    }}
+                                >
+                                    <option value={-1}>Choose…</option>
+                                    {strikes.fighters.map((x) => (
+                                        <option
+                                            key={x.fighter}
+                                            value={x.fighter}
+                                        >
+                                            {fighterLabel(
+                                                x.fighter,
+                                                strikes.fighters.length,
+                                            )}
+                                        </option>
+                                    ))}
+                                </select>
+                            </label>
+                            <label>
+                                Hit box{' '}
+                                <select
+                                    value={strike}
+                                    onChange={(e) =>
+                                        setStrike(Number(e.target.value))
+                                    }
+                                >
+                                    <option value={-1}>None</option>
+                                    {strikeList?.map((x) => (
+                                        <option key={x.index} value={x.index}>
+                                            Strike {x.index}: {x.width}×
+                                            {x.height}
+                                        </option>
+                                    ))}
+                                </select>
+                            </label>
+                            {hit && (
+                                <p className="muted-note">
+                                    {hit.width}×{hit.height},{' '}
+                                    {hit.x - hit.width} to {hit.x} across and{' '}
+                                    {hit.y} to {hit.y + hit.height} down from
+                                    the animation point, facing right. Which
+                                    strike a move uses is set in the moves code.
+                                </p>
+                            )}
+                        </div>
+                    ) : (
+                        <p className="muted-note">
+                            Hit boxes: no strike table found in this program ROM
+                            (MK3, UMK3 and WaveNet have one).
+                        </p>
+                    )}
                 </section>
                 <section className="about">
                     <h2>How these are found</h2>
