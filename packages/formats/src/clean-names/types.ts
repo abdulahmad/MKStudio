@@ -38,12 +38,13 @@ export function applyCleanSheet(
         from: Number.parseInt(g.from, 16),
         to: Number.parseInt(g.to, 16),
     }));
-    const counts = new Map<CleanGroup, number>();
+    // Counted by group name: a group may span several address ranges.
+    const counts = new Map<string, number>();
     return addresses.map((a) => {
         const r = ranges.find((x) => a >= x.from && a <= x.to);
         if (!r) return undefined;
-        const n = (counts.get(r.g) ?? 0) + 1;
-        counts.set(r.g, n);
+        const n = (counts.get(r.g.name) ?? 0) + 1;
+        counts.set(r.g.name, n);
         const own =
             r.g.images?.[`0x${a.toString(16).toUpperCase().padStart(6, '0')}`];
         return { group: r.g.name, name: own ?? `${r.g.name} · ${n}` };

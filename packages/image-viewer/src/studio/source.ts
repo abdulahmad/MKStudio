@@ -19,6 +19,7 @@ import {
     type FoundName,
     type FrameLists,
     findFrameLists,
+    fitNameMap,
     type ImageLibrary,
     indexFolder,
     type LodFile,
@@ -28,6 +29,7 @@ import {
     parseBdb,
     parseBdd,
     parseCue,
+    parseImageNameMap,
     parseLod,
     readImgLibrary,
     readZipEntry,
@@ -244,7 +246,9 @@ async function nameRomSprites(
     warnings: string[],
 ): Promise<(FoundName | undefined)[]> {
     const tables = src.index.byKind.table;
-    if (tables.length === 0) return sprites.map(() => undefined);
+    const maps = src.index.entries.filter((e) => /\.csv$/i.test(e.path));
+    if (tables.length === 0 && maps.length === 0)
+        return sprites.map(() => undefined);
     // A few at a time: hundreds of requests at once can fail in the browser.
     const texts: { file: string; text: string }[] = [];
     for (let i = 0; i < tables.length; i += 8)
@@ -258,10 +262,28 @@ async function nameRomSprites(
         );
     const located = locateTables(program, texts);
     const names = sprites.map((s) => located.names.get(s.metaAddr));
-    const named = names.filter(Boolean).length;
-    warnings.push(
-        `Names: ${located.tables.length} of ${tables.length} image header tables found in this program ROM; ${named} of ${sprites.length} images named`,
-    );
+    if (tables.length)
+        warnings.push(
+            `Names: ${located.tables.length} of ${tables.length} image header tables found in this program ROM; ${names.filter(Boolean).length} of ${sprites.length} images named`,
+        );
+    // Name maps (a CSV per program, from the disassembly) fill the rest.
+    const bySize = new Map(sprites.map((s) => [s.metaAddr, s]));
+    for (const m of maps) {
+        const text = latin1(new Uint8Array(await readBytes(src, m)));
+        const fit = fitNameMap(parseImageNameMap(text, m.path), bySize);
+        if (fit.size === 0) continue;
+        let added = 0;
+        sprites.forEach((s, i) => {
+            const hit = fit.get(s.metaAddr);
+            if (hit && !names[i]) {
+                names[i] = { label: hit.label, file: hit.file };
+                added++;
+            }
+        });
+        warnings.push(
+            `Names: ${m.path} fits this program; it named ${added} more images`,
+        );
+    }
     return names;
 }
 
@@ -449,6 +471,25 @@ export function loadRomSet(
         const groups = groupRomSprites(
             sprites.map((_, i) => names[i]?.file ?? clean[i]?.group),
         );
+        const frames = findFrameLists(
+            program,
+            sprites.map((m) => ({
+                offset: m.metaAddr,
+                width: m.width,
+                height: m.height,
+                xOffset: m.xOffset,
+                yOffset: m.yOffset,
+            })),
+        );
+        // A later piece of a frame can name another colour set (Sub-Zero's B
+        // strips name a green one): don't let that carry on to later frames.
+        let carried: number | undefined;
+        sprites.forEach((s, i) => {
+            const f = frames.frameOf.get(i);
+            const laterPiece = f !== undefined && frames.frames[f][0] !== i;
+            if (s.paletteAddr && !laterPiece) carried = s.paletteAddr;
+            paletteOf[i] = s.paletteAddr ?? carried;
+        });
         return {
             entry,
             program,
@@ -459,16 +500,7 @@ export function loadRomSet(
             clean,
             cleanSheet,
             groups,
-            frames: findFrameLists(
-                program,
-                sprites.map((m) => ({
-                    offset: m.metaAddr,
-                    width: m.width,
-                    height: m.height,
-                    xOffset: m.xOffset,
-                    yOffset: m.yOffset,
-                })),
-            ),
+            frames,
             warnings,
         };
     });
@@ -510,11 +542,13 @@ export function romPalette(
 export function romSpriteImage(
     set: LoadedRomSet,
     index: number,
+    /** Palette address to use instead of the sprite's own (a frame's). */
+    palette?: number,
 ): ImageData | undefined {
     const meta = set.sprites[index];
     const pixels = decodeAsRaw(meta, set.gfx);
     if (!pixels || pixels.length === 0) return undefined;
-    const pal = romPalette(set.program, set.paletteOf[index]);
+    const pal = romPalette(set.program, palette ?? set.paletteOf[index]);
     const rgba = new Uint8ClampedArray(meta.paddedWidth * meta.height * 4);
     for (let i = 0; i < pixels.length && i * 4 < rgba.length; i++) {
         const c = pixels[i];
