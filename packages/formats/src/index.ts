@@ -1,4 +1,5 @@
 export * from './background';
+export * from './clean-names';
 export * from './disc';
 export * from './folder';
 export * from './image-header';

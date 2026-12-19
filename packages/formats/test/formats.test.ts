@@ -1,9 +1,11 @@
 import { describe, expect, it } from '@rstest/core';
 import {
+    applyCleanSheet,
     assembleChipSet,
     assembleWolfSet,
     buildIrw,
     chipPosition,
+    cleanSheetFor,
     Disc,
     decodeDmaControl,
     decodeHeader,
@@ -563,5 +565,33 @@ describe('zip archives', () => {
         expect(dec.decode(await readZipEntry(read, entries[1]))).toBe(
             'deflated '.repeat(20),
         );
+    });
+});
+
+describe('clean-room names', () => {
+    it('names images by group and order', () => {
+        const sheet = {
+            game: 'Test',
+            revision: '1',
+            programSha1: 'ab',
+            note: '',
+            groups: [
+                {
+                    name: 'Box',
+                    from: '000010',
+                    to: '000030',
+                    images: { '0x000030': 'Box lid' },
+                },
+            ],
+        };
+        expect(applyCleanSheet(sheet, [0x8, 0x10, 0x20, 0x30])).toEqual([
+            undefined,
+            { group: 'Box', name: 'Box · 1' },
+            { group: 'Box', name: 'Box · 2' },
+            { group: 'Box', name: 'Box lid' },
+        ]);
+        expect(
+            cleanSheetFor('DE875E52AB8820AD032C892472F3112071491A26')?.game,
+        ).toBe('Mortal Kombat 3');
     });
 });
