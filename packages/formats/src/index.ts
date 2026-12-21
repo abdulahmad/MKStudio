@@ -1,5 +1,6 @@
 export * from './background';
 export * from './clean-names';
+export * from './dcs-playlist';
 export * from './disc';
 export * from './folder';
 export * from './frames';

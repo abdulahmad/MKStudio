@@ -1,9 +1,10 @@
 /**
- * The Ports & sound tab: the home ports (MKT N64, MKT PC, UMK3 iOS, MK Advance)
- * and DCS sound, shown with the readers the upstream img-viewer already has.
+ * The Ports tab: the home ports (MKT N64, MKT PC, UMK3 iOS, MK Advance), shown
+ * with the readers the upstream img-viewer already has. DCS sound has its own
+ * tab (SoundView.tsx).
  * The folder is only scanned for these when the tab is first opened.
  */
-import { parseCue, parseSoundList, type SoundRegion } from '@mkstudio/formats';
+import { parseCue } from '@mkstudio/formats';
 import { Component, type ReactNode, useEffect, useState } from 'react';
 import {
     type CategorizedFiles,
@@ -15,8 +16,6 @@ import { MktPcImages } from '../MktPcImages';
 import { MktN64Images } from '../mkt-n64/MktN64Images';
 import type { Plugin, PluginItem } from '../plugin/plugin';
 import { PluginItemComponent } from '../plugin-react/PluginImages';
-import { DcsItem } from '../plugins/dcs/DcsItem';
-import { DcsPlugin } from '../plugins/dcs/DcsPlugin';
 import { MkAdvancePlugin } from '../plugins/mk-advance/MkAdvancePlugin';
 import { MktN64Roms } from '../plugins/mkt-n64-roms/mktN64Roms';
 import { Umk3IosPlugin } from '../plugins/umk3-ios/Umk3IosPlugin';
@@ -26,7 +25,6 @@ import type { SourceFolder } from './source';
 
 /** Arcade ROMs are left out: the ROMs tab reads them chip by chip. */
 const PORT_PLUGINS: { group: string; plugin: Plugin }[] = [
-    { group: 'DCS sound', plugin: new DcsPlugin() },
     { group: 'MKT N64 ROM', plugin: new MktN64Roms() },
     { group: 'UMK3 iOS', plugin: new Umk3IosPlugin() },
     { group: 'MK Advance (GBA)', plugin: new MkAdvancePlugin() },
@@ -89,20 +87,6 @@ export async function scanPorts(
             warnings.push(`${group}: ${String(e)}`);
         }
     }
-    // Sound names come from the user's own sound build lists (.LST/.LOC).
-    const soundRegions: SoundRegion[] = [];
-    for (const [path, file] of src.files) {
-        if (!/\.(lst|loc)$/i.test(path) || file.size > 4 * 1024 * 1024)
-            continue;
-        try {
-            soundRegions.push(...parseSoundList(await file.text(), path));
-        } catch {
-            // Unreadable list: no names from it.
-        }
-    }
-    if (soundRegions.length)
-        for (const e of entries)
-            if (e.item instanceof DcsItem) e.item.soundRegions = soundRegions;
     // Track files named by a cue sheet are disc images, opened as folders.
     const tracks = new Set<string>();
     for (const [path, file] of src.files) {
