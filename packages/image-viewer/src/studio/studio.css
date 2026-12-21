@@ -610,3 +610,248 @@
     padding: 3px 6px;
     max-width: 220px;
 }
+
+/* Square icon-over-label buttons, as in NHL9X Studio (icons.ts draws the icon). */
+.studio .modes {
+    grid-template-columns: repeat(4, 1fr);
+}
+.studio .modes button,
+.studio .open-files > .ghost-btn,
+.studio .transport button,
+.studio .transport label.check {
+    display: inline-flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 3px;
+    min-width: 56px;
+    min-height: 46px;
+    padding: 4px 8px 3px;
+    font-size: 11px;
+    line-height: 1.15;
+    text-align: center;
+}
+.studio .modes button {
+    min-width: 0;
+    padding: 4px 2px 3px;
+}
+.studio .open-files > .ghost-btn {
+    color: var(--muted);
+}
+.studio .open-files > .ghost-btn:hover {
+    color: var(--text);
+}
+.studio .transport {
+    align-items: stretch;
+}
+.studio .transport label.check {
+    position: relative;
+    background: var(--raise);
+    cursor: pointer;
+}
+.studio .transport label.check input {
+    position: absolute;
+    opacity: 0;
+    pointer-events: none;
+}
+.studio .transport label.check:has(input:checked) {
+    background: var(--text);
+    color: var(--bg);
+    border-color: var(--text);
+}
+.studio .transport label.check:has(input:focus-visible) {
+    outline: 2px solid var(--amber);
+}
+.studio .transport .field.slim {
+    min-width: 64px;
+    justify-content: space-between;
+    padding: 3px 0;
+}
+.studio .transport .field.slim select {
+    padding: 4px 6px;
+    font-size: 12px;
+}
+.studio .transport .field.grow {
+    flex: 1;
+    min-width: 160px;
+    justify-content: center;
+}
+.studio .transport .field.grow input[type="range"] {
+    width: 100%;
+}
+
+/* Sound tab (SoundView.tsx), after NHL9X Studio's sound panel. */
+.studio .sound-panel {
+    overflow: auto;
+    padding: 16px 18px 40px;
+    background: var(--bg);
+    border: 1px solid var(--line);
+    font-size: 13px;
+    line-height: 1.45;
+}
+.studio .sound-panel h3 {
+    margin: 0 0 6px;
+    font-size: 16px;
+}
+.studio .sound-panel .st-kind {
+    margin: 0 0 2px;
+    color: var(--amber);
+    font-size: 12px;
+    font-family: var(--mono);
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+}
+.studio .sound-panel .st-note {
+    margin: 4px 0 8px;
+    color: var(--muted);
+}
+.studio .st-controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px 18px;
+    margin: 14px 0 10px;
+}
+.studio .st-controls button {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    background: var(--raise);
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    padding: 7px 14px;
+}
+.studio .st-controls button[data-ico]::before,
+.studio .st-seq-tab[data-ico]::before {
+    width: 14px;
+    height: 14px;
+}
+.studio .st-toggle {
+    min-width: 96px;
+    font-weight: 600;
+}
+.studio .st-toggle[aria-pressed="true"] {
+    border-color: var(--amber);
+    color: var(--amber);
+}
+.studio .st-volume {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    color: var(--muted);
+    font-size: 12px;
+}
+.studio .st-volume input {
+    width: 140px;
+    accent-color: var(--amber);
+}
+.studio .st-progress {
+    height: 10px;
+    max-width: 520px;
+    background: var(--raise-2);
+    border-radius: 5px;
+    overflow: hidden;
+}
+.studio .st-bar {
+    height: 100%;
+    width: 0;
+    background: var(--amber);
+}
+.studio .st-bar.is-loop {
+    background: repeating-linear-gradient(
+        90deg,
+        var(--amber) 0 12px,
+        #b8861f 12px 24px
+    );
+}
+.studio .sound-panel .st-time {
+    margin: 6px 0 0;
+    font-size: 13px;
+    font-family: var(--mono);
+}
+.studio .st-status {
+    margin: 2px 0 14px;
+    color: var(--muted);
+    font-size: 12px;
+}
+.studio .st-seq {
+    margin: 0 0 12px;
+    max-width: 1100px;
+}
+.studio .st-seq-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin: 0 0 6px;
+}
+.studio .st-seq-title {
+    color: var(--muted);
+    font-size: 12px;
+    font-family: var(--mono);
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+}
+.studio .st-seq-tabs {
+    display: flex;
+    gap: 4px;
+}
+.studio .st-seq-tab {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    background: var(--raise);
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    padding: 3px 10px;
+    font-size: 12px;
+}
+.studio .st-seq-tab[aria-pressed="true"] {
+    border-color: var(--amber);
+    color: var(--amber);
+}
+.studio .st-roll-canvas {
+    display: block;
+    width: 100%;
+    border-radius: 6px;
+    border: 1px solid var(--line);
+}
+.studio .st-events {
+    margin: 0;
+    padding: 8px 10px;
+    max-height: 380px;
+    overflow: auto;
+    background: var(--raise);
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    font: 11px / 1.55 var(--mono);
+    white-space: pre;
+}
+.studio .sound-panel .st-seq-note {
+    margin: 6px 0 0;
+    color: var(--muted);
+    font-size: 12px;
+    max-width: 1100px;
+}
+.studio .item.is-playing .name {
+    color: var(--amber);
+}
+.studio .link-list {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 3px;
+}
+.studio .link-list .link {
+    text-align: left;
+}
+.studio .group-label.is-set {
+    color: var(--text);
+    border-top: 1px solid var(--line);
+    margin-top: 6px;
+    padding-top: 10px;
+    text-transform: none;
+    letter-spacing: 0;
+    font-family: var(--mono);
+    font-size: 11px;
+}

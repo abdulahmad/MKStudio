@@ -16,16 +16,13 @@ import {
 } from '@mkstudio/formats';
 import {
     type ChangeEvent,
-    createContext,
     type ReactNode,
     useCallback,
-    useContext,
     useEffect,
     useMemo,
     useRef,
     useState,
 } from 'react';
-import { createPortal } from 'react-dom';
 import {
     type Bounds,
     type Box,
@@ -38,7 +35,18 @@ import {
     placeFrame,
     placeImage,
 } from './draw';
+import { savePng, saveZip } from './exporting';
+import { type IconName, injectIconStyles } from './icons';
+import { Detail, Item, Meta, MetaTarget, useKeys } from './parts';
 import { PortStage, type PortsIndex, scanPorts } from './ports';
+import {
+    SoundCatalog,
+    type SoundSelection,
+    SoundStage,
+    soundOrder,
+    toggleSound,
+} from './SoundView';
+import { loadSoundSet, type SoundIndex, scanSound } from './sound';
 import {
     type DiscReport,
     dirOf,
@@ -60,23 +68,59 @@ import {
 } from './source';
 import './studio.css';
 
-const MetaTarget = createContext<HTMLElement | null>(null);
+type Mode =
+    | 'images'
+    | 'anims'
+    | 'backgrounds'
+    | 'roms'
+    | 'sound'
+    | 'ports'
+    | 'lods';
 
-type Mode = 'images' | 'anims' | 'backgrounds' | 'roms' | 'ports' | 'lods';
-
-const MODES: { id: Mode; label: string; icon: string }[] = [
-    { id: 'images', label: 'Images', icon: '▣' },
-    { id: 'anims', label: 'Anims', icon: '▶' },
-    { id: 'backgrounds', label: 'Backgrounds', icon: '▤' },
-    { id: 'roms', label: 'ROMs', icon: '◫' },
-    { id: 'ports', label: 'Ports & sound', icon: '♪' },
-    { id: 'lods', label: 'Load files', icon: '≡' },
+const MODES: { id: Mode; label: string; icon: IconName; title: string }[] = [
+    {
+        id: 'images',
+        label: 'Images',
+        icon: 'image',
+        title: 'Pictures in IMG libraries',
+    },
+    {
+        id: 'anims',
+        label: 'Anims',
+        icon: 'film',
+        title: 'Sequences and scripts in IMG libraries',
+    },
+    {
+        id: 'backgrounds',
+        label: 'Backgrounds',
+        icon: 'place',
+        title: 'BDB/BDD backgrounds',
+    },
+    {
+        id: 'roms',
+        label: 'ROMs',
+        icon: 'chip',
+        title: 'Pictures and frames read straight from arcade ROM chips',
+    },
+    {
+        id: 'sound',
+        label: 'Sound',
+        icon: 'wave',
+        title: 'DCS sound: sound calls, streams and source samples',
+    },
+    {
+        id: 'ports',
+        label: 'Ports',
+        icon: 'pc',
+        title: 'Home ports: MKT N64, MKT PC/PS1, UMK3 iOS, MK Advance',
+    },
+    { id: 'lods', label: 'Load files', icon: 'list', title: 'LOD load lists' },
 ];
 
 /** localStorage key for the roms/ game opened last. */
 const LAST_GAME_KEY = 'mkstudio.lastGame';
 
-/** Longest list shown per group in Ports & sound; search narrows it. */
+/** Longest list shown per group in Ports; search narrows it. */
 const PORT_LIST_MAX = 500;
 
 /** Ticks per second for playback. The hardware runs near this; adjustable. */
@@ -88,7 +132,8 @@ type Selection =
     | { kind: 'background'; key: string }
     | { kind: 'rom'; set: string; index: number }
     | { kind: 'lod'; file: string }
-    | { kind: 'port'; id: string };
+    | { kind: 'port'; id: string }
+    | { kind: 'sound'; sel: SoundSelection };
 
 export interface StudioProps {
     onClassic: () => void;
@@ -140,6 +185,25 @@ export function Studio({ onClassic }: StudioProps) {
             live = false;
         };
     }, [mode, source, ports, romSets]);
+    const [sound, setSound] = useState<SoundIndex>();
+    const [, setSoundTick] = useState(0);
+    useEffect(() => {
+        if (mode !== 'sound' || !source || sound) return;
+        let live = true;
+        void scanSound(source).then(async (idx) => {
+            if (!live) return;
+            setSound(idx);
+            // Read every set's ROMs so streams and sound calls can play.
+            for (const set of idx.sets) {
+                await loadSoundSet(set);
+                if (live) setSoundTick((n) => n + 1);
+            }
+        });
+        return () => {
+            live = false;
+        };
+    }, [mode, source, sound]);
+    useEffect(() => injectIconStyles(), []);
     const folderInput = useRef<HTMLInputElement>(null);
 
     const [discs, setDiscs] = useState<DiscReport[]>([]);
@@ -149,6 +213,7 @@ export function Studio({ onClassic }: StudioProps) {
         setLibs({});
         setRoms({});
         setPorts(undefined);
+        setSound(undefined);
         setOpen({});
         setSelection(undefined);
         setDiscs([]);
@@ -160,6 +225,7 @@ export function Studio({ onClassic }: StudioProps) {
             if (r.src !== src) {
                 setSource(r.src);
                 setPorts(undefined);
+                setSound(undefined);
             }
         });
     }, []);
@@ -280,6 +346,7 @@ export function Studio({ onClassic }: StudioProps) {
                         <button
                             type="button"
                             className="ghost-btn"
+                            data-ico="info"
                             onClick={() => setAbout(true)}
                         >
                             About
@@ -287,6 +354,7 @@ export function Studio({ onClassic }: StudioProps) {
                         <button
                             type="button"
                             className="ghost-btn"
+                            data-ico="open"
                             onClick={() => folderInput.current?.click()}
                         >
                             Open folder…
@@ -302,6 +370,7 @@ export function Studio({ onClassic }: StudioProps) {
                         <button
                             type="button"
                             className="ghost-btn"
+                            data-ico="back"
                             onClick={onClassic}
                             title="The original img-viewer screens (ROMs, DCS sound, MKT ports)"
                         >
@@ -330,10 +399,11 @@ export function Studio({ onClassic }: StudioProps) {
                             key={m.id}
                             type="button"
                             role="tab"
+                            data-ico={m.icon}
+                            title={m.title}
                             aria-selected={mode === m.id}
                             onClick={() => setMode(m.id)}
                         >
-                            <span className="mode-icon">{m.icon}</span>
                             {m.label}
                         </button>
                     ))}
@@ -347,7 +417,28 @@ export function Studio({ onClassic }: StudioProps) {
                     />
                 </label>
                 <div className="catalog">
-                    {source ? (
+                    {source && mode === 'sound' ? (
+                        <SoundCatalog
+                            index={sound}
+                            query={query.trim()}
+                            open={open}
+                            selection={
+                                selection?.kind === 'sound'
+                                    ? selection.sel
+                                    : undefined
+                            }
+                            onToggle={(key, now) =>
+                                setOpen((prev) => ({ ...prev, [key]: !now }))
+                            }
+                            onSelect={(sel) =>
+                                setSelection({ kind: 'sound', sel })
+                            }
+                            onPlay={(sel) => {
+                                setSelection({ kind: 'sound', sel });
+                                if (sound) void toggleSound(source, sound, sel);
+                            }}
+                        />
+                    ) : source ? (
                         <Catalog
                             source={source}
                             mode={mode}
@@ -371,13 +462,29 @@ export function Studio({ onClassic }: StudioProps) {
                         </p>
                     )}
                 </div>
-                <p className="keys">← → step · Space play · + − scale</p>
+                <p className="keys">
+                    {mode === 'sound'
+                        ? '↑ ↓ pick · Space or Enter play/stop · double-click plays'
+                        : '← → step · Space play · + − scale'}
+                </p>
             </aside>
 
             <aside className="meta-panel" ref={setMetaEl} />
 
             <main className="stage-panel">
-                {source && selection ? (
+                {source && selection?.kind === 'sound' && sound ? (
+                    <MetaTarget.Provider value={metaEl}>
+                        <SoundStage
+                            src={source}
+                            index={sound}
+                            selection={selection.sel}
+                            order={soundOrder(sound, query.trim(), open)}
+                            onSelect={(sel) =>
+                                setSelection({ kind: 'sound', sel })
+                            }
+                        />
+                    </MetaTarget.Provider>
+                ) : source && selection && selection.kind !== 'sound' ? (
                     <MetaTarget.Provider value={metaEl}>
                         <StageFor
                             source={source}
@@ -446,10 +553,9 @@ function Catalog({
         if (list.length === 0)
             return (
                 <p className="empty-note">
-                    No port or sound files here. This tab reads DCS sound ROMs
-                    (.u2, u2.rom, su2.l1, .bnk, .snd4), the MKT N64 ROM, MKT PC
-                    .DAT files, MKT N64 art source (.att), UMK3 iOS and MK
-                    Advance.
+                    No port files here. This tab reads the MKT N64 ROM, MKT PC
+                    and PS1 .DAT files, MKT N64 art source (.att), UMK3 iOS and
+                    MK Advance. DCS sound is on the Sound tab.
                 </p>
             );
         const groups = new Map<string, typeof list>();
@@ -645,6 +751,8 @@ function Catalog({
                     } else {
                         const add = (list: SequenceScript[], script: boolean) =>
                             list.forEach((s, i) => {
+                                // A script or sequence with no frames draws nothing: leave it out.
+                                if (framesOf(s, script).length === 0) return;
                                 if (
                                     query &&
                                     !s.name.toUpperCase().includes(query)
@@ -683,8 +791,15 @@ function Catalog({
                 const count = lib
                     ? mode === 'images'
                         ? lib.images.length
-                        : lib.sequences.length + lib.scripts.length
+                        : lib.sequences.filter(
+                              (q) => framesOf(q, false).length > 0,
+                          ).length +
+                          lib.scripts.filter(
+                              (q) => framesOf(q, true).length > 0,
+                          ).length
                     : undefined;
+                // Anims: a library with nothing that animates is left out once read.
+                if (mode === 'anims' && count === 0 && !query) return null;
                 return (
                     <div key={e.path}>
                         <button
@@ -734,34 +849,6 @@ function GroupedList<T>({
                 </div>
             ))}
         </>
-    );
-}
-
-function Item({
-    name,
-    sub,
-    current,
-    onClick,
-}: {
-    name: string;
-    sub?: string;
-    current?: boolean;
-    onClick: () => void;
-}) {
-    const ref = useRef<HTMLButtonElement>(null);
-    useEffect(() => {
-        if (current) ref.current?.scrollIntoView({ block: 'nearest' });
-    }, [current]);
-    return (
-        <button
-            ref={ref}
-            type="button"
-            className={`item${current ? ' is-current' : ''}`}
-            onClick={onClick}
-        >
-            <span className="name">{name}</span>
-            {sub && <span className="sub">{sub}</span>}
-        </button>
     );
 }
 
@@ -820,30 +907,10 @@ function StageFor(props: StageProps) {
             />
         );
     }
+    if (selection.kind === 'sound') return null;
     if (selection.kind === 'background')
         return <BackgroundStage {...props} path={selection.key} />;
     return <LodStage {...props} path={selection.file} />;
-}
-
-function useKeys(handlers: Record<string, () => void>) {
-    const ref = useRef(handlers);
-    ref.current = handlers;
-    useEffect(() => {
-        const onKey = (e: KeyboardEvent) => {
-            if (
-                e.target instanceof HTMLInputElement ||
-                e.target instanceof HTMLSelectElement
-            )
-                return;
-            const h = ref.current[e.key];
-            if (h) {
-                e.preventDefault();
-                h();
-            }
-        };
-        window.addEventListener('keydown', onKey);
-        return () => window.removeEventListener('keydown', onKey);
-    }, []);
 }
 
 function StageCanvas({
@@ -914,30 +981,41 @@ function Filmstrip({
     );
 }
 
+/** The step readout and scrub bar under the stage, as in NHL9X Studio. */
+function StepSlider({
+    label,
+    value,
+    count,
+    onChange,
+}: {
+    label: string;
+    value: number;
+    count: number;
+    onChange: (i: number) => void;
+}) {
+    if (count < 2) return null;
+    return (
+        <label className="field grow">
+            <span>
+                {label} <b>{value + 1}</b> of {count.toLocaleString()}
+            </span>
+            <input
+                type="range"
+                min={0}
+                max={count - 1}
+                value={value}
+                onChange={(e) => onChange(Number(e.target.value))}
+            />
+        </label>
+    );
+}
+
 function ThumbCanvas({ placed }: { placed?: Placed }) {
     const ref = useRef<HTMLCanvasElement>(null);
     useEffect(() => {
         if (ref.current) drawThumb(ref.current, placed);
     }, [placed]);
     return <canvas ref={ref} width={78} height={72} />;
-}
-
-function Meta({ children }: { children: ReactNode }) {
-    const target = useContext(MetaTarget);
-    return target ? createPortal(children, target) : null;
-}
-
-function Detail({ rows }: { rows: [string, ReactNode][] }) {
-    return (
-        <dl className="detail">
-            {rows.map(([k, v]) => (
-                <div key={k} style={{ display: 'contents' }}>
-                    <dt>{k}</dt>
-                    <dd>{v}</dd>
-                </div>
-            ))}
-        </dl>
-    );
 }
 
 const hex = (n: number, w = 4) =>
@@ -1024,13 +1102,21 @@ function ImageStage({
                 }
             />
             <div className="transport">
-                <button type="button" onClick={() => go(index - 1)}>
+                <button
+                    type="button"
+                    data-ico="prev"
+                    onClick={() => go(index - 1)}
+                >
                     Prev
                 </button>
-                <button type="button" onClick={() => go(index + 1)}>
+                <button
+                    type="button"
+                    data-ico="next"
+                    onClick={() => go(index + 1)}
+                >
                     Next
                 </button>
-                <label className="check">
+                <label className="check" data-ico="target">
                     <input
                         type="checkbox"
                         checked={origin}
@@ -1038,6 +1124,36 @@ function ImageStage({
                     />{' '}
                     Animation point
                 </label>
+                <button
+                    type="button"
+                    data-ico="download"
+                    title="Save this image as a PNG at 1:1, holes transparent"
+                    onClick={() => void savePng(h.name, placed)}
+                >
+                    Export image (PNG)
+                </button>
+                <button
+                    type="button"
+                    data-ico="zip"
+                    title="Save every image in this library as PNGs in one ZIP"
+                    onClick={() =>
+                        void saveZip(
+                            fileName(lib.filename),
+                            lib.images.map((im) => ({
+                                name: im.imageHeader.name,
+                                placed: placeImage(lib, im),
+                            })),
+                        )
+                    }
+                >
+                    Export all images (ZIP)
+                </button>
+                <StepSlider
+                    label="Image"
+                    value={index}
+                    count={lib.images.length}
+                    onChange={go}
+                />
             </div>
             <Filmstrip
                 items={strip}
@@ -1148,20 +1264,29 @@ function AnimStage({
                 }
             />
             <div className="transport">
-                <button type="button" onClick={() => go(step - 1)}>
+                <button
+                    type="button"
+                    data-ico="prev"
+                    onClick={() => go(step - 1)}
+                >
                     Prev
                 </button>
                 <button
                     type="button"
                     className="play"
+                    data-ico={playing ? 'pause' : 'play'}
                     onClick={() => setPlaying((p) => !p)}
                 >
                     {playing ? 'Pause' : 'Play'}
                 </button>
-                <button type="button" onClick={() => go(step + 1)}>
+                <button
+                    type="button"
+                    data-ico="next"
+                    onClick={() => go(step + 1)}
+                >
                     Next
                 </button>
-                <label className="check">
+                <label className="check" data-ico="target">
                     <input
                         type="checkbox"
                         checked={origin}
@@ -1182,6 +1307,41 @@ function AnimStage({
                         onChange={(e) => setHz(Number(e.target.value))}
                     />
                 </label>
+                <button
+                    type="button"
+                    data-ico="download"
+                    title="Save the shown frame as a PNG at 1:1"
+                    onClick={() =>
+                        void savePng(
+                            `${seq.name || `anim${index}`}_${step + 1}`,
+                            placedAll[step],
+                        )
+                    }
+                >
+                    Export frame (PNG)
+                </button>
+                <button
+                    type="button"
+                    data-ico="zip"
+                    title="Save every frame of this animation as PNGs in one ZIP, in order"
+                    onClick={() =>
+                        void saveZip(
+                            seq.name || `anim${index}`,
+                            frames.map((f, i) => ({
+                                name: f.image?.imageHeader.name ?? `${i + 1}`,
+                                placed: placedAll[i],
+                            })),
+                        )
+                    }
+                >
+                    Export all frames (ZIP)
+                </button>
+                <StepSlider
+                    label="Step"
+                    value={step}
+                    count={frames.length}
+                    onChange={go}
+                />
             </div>
             <Filmstrip
                 items={frames.map((f, i) => ({
@@ -1330,7 +1490,7 @@ function BackgroundStage({
                 }
             />
             <div className="transport">
-                <label className="check">
+                <label className="check" data-ico="box">
                     <input
                         type="checkbox"
                         checked={flips}
@@ -1338,6 +1498,14 @@ function BackgroundStage({
                     />{' '}
                     Apply block flips
                 </label>
+                <button
+                    type="button"
+                    data-ico="download"
+                    title="Save the whole background as a PNG at 1:1"
+                    onClick={() => void savePng(data.bdb.name, placed)}
+                >
+                    Export background (PNG)
+                </button>
             </div>
             <Meta>
                 <section>
@@ -1922,19 +2090,28 @@ function RomStage({
                 }
             />
             <div className="transport">
-                <button type="button" onClick={() => go(index - 1)}>
+                <button
+                    type="button"
+                    data-ico="prev"
+                    onClick={() => go(index - 1)}
+                >
                     Prev
                 </button>
                 <button
                     type="button"
                     className="play"
+                    data-ico={playing ? 'pause' : 'play'}
                     onClick={() => setPlaying((p) => !p)}
                     disabled={steps.length < 2}
                     title={`Plays this group's ${steps.length} ${whole ? 'frames' : 'images'} in order`}
                 >
                     {playing ? 'Pause' : 'Play group'}
                 </button>
-                <button type="button" onClick={() => go(index + 1)}>
+                <button
+                    type="button"
+                    data-ico="next"
+                    onClick={() => go(index + 1)}
+                >
                     Next
                 </button>
                 <label className="field slim">
@@ -1950,7 +2127,7 @@ function RomStage({
                         onChange={(e) => setFps(Number(e.target.value))}
                     />
                 </label>
-                <label className="check">
+                <label className="check" data-ico="target">
                     <input
                         type="checkbox"
                         checked={origin}
@@ -1958,7 +2135,7 @@ function RomStage({
                     />{' '}
                     Animation point
                 </label>
-                <label className="check">
+                <label className="check" data-ico="layers">
                     <input
                         type="checkbox"
                         checked={whole}
@@ -1966,6 +2143,37 @@ function RomStage({
                     />{' '}
                     Whole frame
                 </label>
+                <button
+                    type="button"
+                    data-ico="download"
+                    title="Save the shown picture as a PNG at 1:1"
+                    onClick={() => void savePng(romName(set, index), placed)}
+                >
+                    Export frame (PNG)
+                </button>
+                <button
+                    type="button"
+                    data-ico="zip"
+                    disabled={steps.length === 0}
+                    title={`Save this group's ${steps.length} ${whole ? 'frames' : 'images'} as PNGs in one ZIP, in order`}
+                    onClick={() =>
+                        void saveZip(
+                            group?.label ?? set.entry.label,
+                            steps.map((i) => ({
+                                name: romName(set, i),
+                                placed: place(set, i),
+                            })),
+                        )
+                    }
+                >
+                    Export group (ZIP)
+                </button>
+                <StepSlider
+                    label="Header"
+                    value={index}
+                    count={n}
+                    onChange={go}
+                />
             </div>
             <Filmstrip
                 items={strip}

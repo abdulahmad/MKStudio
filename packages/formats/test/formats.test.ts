@@ -30,11 +30,14 @@ import {
     parseImageNameMap,
     parseIrw,
     parseLod,
+    parsePlaylistFile,
     parseSoundList,
+    playlistTimeline,
     readImgLibrary,
     readZipEntry,
     renderBackground,
     rgb555ToRgba,
+    sameButTrack,
     sniffSectorFormat,
     tunitChipRole,
     WOLF_BANK_SIZE,
@@ -761,5 +764,92 @@ describe('image name maps', () => {
             new Map([[0x100, { width: 1, height: 1 }]]),
         );
         expect(other.size).toBe(0);
+    });
+});
+
+describe('DCS playlists', () => {
+    const PLS = [
+        'SOUNDCALLS',
+        '\t0\timmed\t0',
+        '\t5\timmed\t5\t; first tune',
+        'END',
+        'TRANSITION',
+        'END',
+        '; ****************************',
+        '; *        Music             *',
+        '; ****************************',
+        "\tplaylist\t5, 0, 'Tune A; intro then loop'",
+        '\t0\tsetvol\t0, 100',
+        "\t0\tplay\t0, 'alpha', 1",
+        '\t10\tloopstart\t0',
+        "\t0\tplay\t0, 'bravo', 1",
+        '\t20\tloopend',
+        '\t65535\tend',
+        '\tend',
+        '; ****************************',
+        '; *        Hits              *',
+        '; ****************************',
+        "\tplaylist\t6, 1, 'Hit'",
+        "\t0\tplay\t1, 'charlie', 1",
+        '\t0\tend',
+        '\tend',
+        "\tplaylist\t7, 2, 'Hit'",
+        "\t0\tplay\t2, 'charlie', 1",
+        '\t0\tend',
+        '\tend',
+        "\tplaylist\t8, 0, 'Hold'",
+        "\t0\tplay\t0, 'delta', 0",
+        '\t65535\tend',
+        '\tend',
+    ].join('\r\n');
+    const frames: Record<string, number> = {
+        alpha: 10,
+        bravo: 20,
+        charlie: 7,
+        delta: 30,
+    };
+
+    it('reads calls, playlists, sections and events', () => {
+        const f = parsePlaylistFile(PLS, 'x.pls');
+        expect(f.calls).toEqual([
+            { call: 0, kind: 'immed', playlist: 0, comment: undefined },
+            { call: 5, kind: 'immed', playlist: 5, comment: 'first tune' },
+        ]);
+        expect(f.playlists.map((p) => [p.number, p.section])).toEqual([
+            [5, 'Music'],
+            [6, 'Hits'],
+            [7, 'Hits'],
+            [8, 'Hits'],
+        ]);
+        expect(f.playlists[0].description).toBe('Tune A; intro then loop');
+        expect(f.playlists[0].events[1]).toMatchObject({
+            wait: 0,
+            op: 'play',
+            args: [0, 'alpha', 1],
+        });
+    });
+
+    it('lays a playlist out in time', () => {
+        const f = parsePlaylistFile(PLS);
+        const t = playlistTimeline(f.playlists[0], (n) => frames[n], 100);
+        expect(t.loops).toBe(true);
+        expect(t.length).toBe(30);
+        expect(t.plays.slice(0, 3)).toEqual([
+            { track: 0, region: 'alpha', start: 0, end: 10, repeat: 1 },
+            { track: 0, region: 'bravo', start: 10, end: 30, repeat: 1 },
+            { track: 0, region: 'bravo', start: 30, end: 50, repeat: 1 },
+        ]);
+        const hold = playlistTimeline(f.playlists[3], (n) => frames[n]);
+        expect(hold.loops).toBe(true);
+        expect(hold.length).toBe(30);
+        expect(hold.plays[0].end).toBe(Number.POSITIVE_INFINITY);
+        const hit = playlistTimeline(f.playlists[1], (n) => frames[n]);
+        expect(hit).toMatchObject({ loops: false, length: 7, tracks: [1] });
+    });
+
+    it('spots the same playlist written for each track', () => {
+        const f = parsePlaylistFile(PLS);
+        expect(sameButTrack(f.playlists[1], f.playlists[2])).toBe(true);
+        expect(sameButTrack(f.playlists[0], f.playlists[1])).toBe(false);
     });
 });
