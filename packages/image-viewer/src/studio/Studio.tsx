@@ -35,6 +35,7 @@ import {
     placeFrame,
     placeImage,
 } from './draw';
+import { savePng, saveZip } from './exporting';
 import { type IconName, injectIconStyles } from './icons';
 import { Detail, Item, Meta, MetaTarget, useKeys } from './parts';
 import { PortStage, type PortsIndex, scanPorts } from './ports';
@@ -345,6 +346,7 @@ export function Studio({ onClassic }: StudioProps) {
                         <button
                             type="button"
                             className="ghost-btn"
+                            data-ico="info"
                             onClick={() => setAbout(true)}
                         >
                             About
@@ -352,6 +354,7 @@ export function Studio({ onClassic }: StudioProps) {
                         <button
                             type="button"
                             className="ghost-btn"
+                            data-ico="open"
                             onClick={() => folderInput.current?.click()}
                         >
                             Open folder…
@@ -367,6 +370,7 @@ export function Studio({ onClassic }: StudioProps) {
                         <button
                             type="button"
                             className="ghost-btn"
+                            data-ico="back"
                             onClick={onClassic}
                             title="The original img-viewer screens (ROMs, DCS sound, MKT ports)"
                         >
@@ -747,6 +751,8 @@ function Catalog({
                     } else {
                         const add = (list: SequenceScript[], script: boolean) =>
                             list.forEach((s, i) => {
+                                // A script or sequence with no frames draws nothing: leave it out.
+                                if (framesOf(s, script).length === 0) return;
                                 if (
                                     query &&
                                     !s.name.toUpperCase().includes(query)
@@ -785,8 +791,15 @@ function Catalog({
                 const count = lib
                     ? mode === 'images'
                         ? lib.images.length
-                        : lib.sequences.length + lib.scripts.length
+                        : lib.sequences.filter(
+                              (q) => framesOf(q, false).length > 0,
+                          ).length +
+                          lib.scripts.filter(
+                              (q) => framesOf(q, true).length > 0,
+                          ).length
                     : undefined;
+                // Anims: a library with nothing that animates is left out once read.
+                if (mode === 'anims' && count === 0 && !query) return null;
                 return (
                     <div key={e.path}>
                         <button
@@ -968,6 +981,35 @@ function Filmstrip({
     );
 }
 
+/** The step readout and scrub bar under the stage, as in NHL9X Studio. */
+function StepSlider({
+    label,
+    value,
+    count,
+    onChange,
+}: {
+    label: string;
+    value: number;
+    count: number;
+    onChange: (i: number) => void;
+}) {
+    if (count < 2) return null;
+    return (
+        <label className="field grow">
+            <span>
+                {label} <b>{value + 1}</b> of {count.toLocaleString()}
+            </span>
+            <input
+                type="range"
+                min={0}
+                max={count - 1}
+                value={value}
+                onChange={(e) => onChange(Number(e.target.value))}
+            />
+        </label>
+    );
+}
+
 function ThumbCanvas({ placed }: { placed?: Placed }) {
     const ref = useRef<HTMLCanvasElement>(null);
     useEffect(() => {
@@ -1060,13 +1102,21 @@ function ImageStage({
                 }
             />
             <div className="transport">
-                <button type="button" onClick={() => go(index - 1)}>
+                <button
+                    type="button"
+                    data-ico="prev"
+                    onClick={() => go(index - 1)}
+                >
                     Prev
                 </button>
-                <button type="button" onClick={() => go(index + 1)}>
+                <button
+                    type="button"
+                    data-ico="next"
+                    onClick={() => go(index + 1)}
+                >
                     Next
                 </button>
-                <label className="check">
+                <label className="check" data-ico="target">
                     <input
                         type="checkbox"
                         checked={origin}
@@ -1074,6 +1124,36 @@ function ImageStage({
                     />{' '}
                     Animation point
                 </label>
+                <button
+                    type="button"
+                    data-ico="download"
+                    title="Save this image as a PNG at 1:1, holes transparent"
+                    onClick={() => void savePng(h.name, placed)}
+                >
+                    Export image (PNG)
+                </button>
+                <button
+                    type="button"
+                    data-ico="zip"
+                    title="Save every image in this library as PNGs in one ZIP"
+                    onClick={() =>
+                        void saveZip(
+                            fileName(lib.filename),
+                            lib.images.map((im) => ({
+                                name: im.imageHeader.name,
+                                placed: placeImage(lib, im),
+                            })),
+                        )
+                    }
+                >
+                    Export all images (ZIP)
+                </button>
+                <StepSlider
+                    label="Image"
+                    value={index}
+                    count={lib.images.length}
+                    onChange={go}
+                />
             </div>
             <Filmstrip
                 items={strip}
@@ -1184,20 +1264,29 @@ function AnimStage({
                 }
             />
             <div className="transport">
-                <button type="button" onClick={() => go(step - 1)}>
+                <button
+                    type="button"
+                    data-ico="prev"
+                    onClick={() => go(step - 1)}
+                >
                     Prev
                 </button>
                 <button
                     type="button"
                     className="play"
+                    data-ico={playing ? 'pause' : 'play'}
                     onClick={() => setPlaying((p) => !p)}
                 >
                     {playing ? 'Pause' : 'Play'}
                 </button>
-                <button type="button" onClick={() => go(step + 1)}>
+                <button
+                    type="button"
+                    data-ico="next"
+                    onClick={() => go(step + 1)}
+                >
                     Next
                 </button>
-                <label className="check">
+                <label className="check" data-ico="target">
                     <input
                         type="checkbox"
                         checked={origin}
@@ -1218,6 +1307,41 @@ function AnimStage({
                         onChange={(e) => setHz(Number(e.target.value))}
                     />
                 </label>
+                <button
+                    type="button"
+                    data-ico="download"
+                    title="Save the shown frame as a PNG at 1:1"
+                    onClick={() =>
+                        void savePng(
+                            `${seq.name || `anim${index}`}_${step + 1}`,
+                            placedAll[step],
+                        )
+                    }
+                >
+                    Export frame (PNG)
+                </button>
+                <button
+                    type="button"
+                    data-ico="zip"
+                    title="Save every frame of this animation as PNGs in one ZIP, in order"
+                    onClick={() =>
+                        void saveZip(
+                            seq.name || `anim${index}`,
+                            frames.map((f, i) => ({
+                                name: f.image?.imageHeader.name ?? `${i + 1}`,
+                                placed: placedAll[i],
+                            })),
+                        )
+                    }
+                >
+                    Export all frames (ZIP)
+                </button>
+                <StepSlider
+                    label="Step"
+                    value={step}
+                    count={frames.length}
+                    onChange={go}
+                />
             </div>
             <Filmstrip
                 items={frames.map((f, i) => ({
@@ -1366,7 +1490,7 @@ function BackgroundStage({
                 }
             />
             <div className="transport">
-                <label className="check">
+                <label className="check" data-ico="box">
                     <input
                         type="checkbox"
                         checked={flips}
@@ -1374,6 +1498,14 @@ function BackgroundStage({
                     />{' '}
                     Apply block flips
                 </label>
+                <button
+                    type="button"
+                    data-ico="download"
+                    title="Save the whole background as a PNG at 1:1"
+                    onClick={() => void savePng(data.bdb.name, placed)}
+                >
+                    Export background (PNG)
+                </button>
             </div>
             <Meta>
                 <section>
@@ -1958,19 +2090,28 @@ function RomStage({
                 }
             />
             <div className="transport">
-                <button type="button" onClick={() => go(index - 1)}>
+                <button
+                    type="button"
+                    data-ico="prev"
+                    onClick={() => go(index - 1)}
+                >
                     Prev
                 </button>
                 <button
                     type="button"
                     className="play"
+                    data-ico={playing ? 'pause' : 'play'}
                     onClick={() => setPlaying((p) => !p)}
                     disabled={steps.length < 2}
                     title={`Plays this group's ${steps.length} ${whole ? 'frames' : 'images'} in order`}
                 >
                     {playing ? 'Pause' : 'Play group'}
                 </button>
-                <button type="button" onClick={() => go(index + 1)}>
+                <button
+                    type="button"
+                    data-ico="next"
+                    onClick={() => go(index + 1)}
+                >
                     Next
                 </button>
                 <label className="field slim">
@@ -1986,7 +2127,7 @@ function RomStage({
                         onChange={(e) => setFps(Number(e.target.value))}
                     />
                 </label>
-                <label className="check">
+                <label className="check" data-ico="target">
                     <input
                         type="checkbox"
                         checked={origin}
@@ -1994,7 +2135,7 @@ function RomStage({
                     />{' '}
                     Animation point
                 </label>
-                <label className="check">
+                <label className="check" data-ico="layers">
                     <input
                         type="checkbox"
                         checked={whole}
@@ -2002,6 +2143,37 @@ function RomStage({
                     />{' '}
                     Whole frame
                 </label>
+                <button
+                    type="button"
+                    data-ico="download"
+                    title="Save the shown picture as a PNG at 1:1"
+                    onClick={() => void savePng(romName(set, index), placed)}
+                >
+                    Export frame (PNG)
+                </button>
+                <button
+                    type="button"
+                    data-ico="zip"
+                    disabled={steps.length === 0}
+                    title={`Save this group's ${steps.length} ${whole ? 'frames' : 'images'} as PNGs in one ZIP, in order`}
+                    onClick={() =>
+                        void saveZip(
+                            group?.label ?? set.entry.label,
+                            steps.map((i) => ({
+                                name: romName(set, i),
+                                placed: place(set, i),
+                            })),
+                        )
+                    }
+                >
+                    Export group (ZIP)
+                </button>
+                <StepSlider
+                    label="Header"
+                    value={index}
+                    count={n}
+                    onChange={go}
+                />
             </div>
             <Filmstrip
                 items={strip}
