@@ -716,6 +716,17 @@ function Catalog({
     const imgs = index.byKind.img;
     if (imgs.length === 0)
         return <p className="empty-note">No IMG libraries in this folder.</p>;
+    // The same name in two folders (a disc image and its unpacked copy,
+    // CHARS1 and CHARS2...): show the folder too.
+    const seenNames = new Map<string, number>();
+    for (const e of imgs) {
+        const n = fileName(e.path).toUpperCase();
+        seenNames.set(n, (seenNames.get(n) ?? 0) + 1);
+    }
+    const labelOf = (path: string) =>
+        (seenNames.get(fileName(path).toUpperCase()) ?? 0) > 1
+            ? path
+            : fileName(path);
     return (
         <>
             {imgs.map((e) => {
@@ -809,7 +820,7 @@ function Catalog({
                             onClick={() => onToggle(e.path)}
                             title={e.path}
                         >
-                            {isOpen ? '▾' : '▸'} {fileName(e.path)}
+                            {isOpen ? '▾' : '▸'} {labelOf(e.path)}
                             {count !== undefined ? ` (${count})` : ''}
                         </button>
                         {children}
