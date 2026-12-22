@@ -1,14 +1,17 @@
 import { describe, expect, it } from '@rstest/core';
 import {
     applyCleanSheet,
+    applyIps,
     assembleChipSet,
     assembleWolfSet,
     buildIrw,
     chipPosition,
+    chipToken,
     cleanSheetFor,
     Disc,
     decodeDmaControl,
     decodeHeader,
+    decodeOkiAdpcm,
     detectBoard,
     encodeHeader,
     findFrameLists,
@@ -21,6 +24,7 @@ import {
     locateTables,
     lodImagesByLibrary,
     looksLikeWolfSet,
+    nameFromSource,
     nameSoundStreams,
     parseBdb,
     parseBdd,
@@ -32,6 +36,7 @@ import {
     parseLod,
     parsePlaylistFile,
     parseSoundList,
+    parseSourceHeaders,
     playlistTimeline,
     readImgLibrary,
     readZipEntry,
@@ -851,5 +856,85 @@ describe('DCS playlists', () => {
         const f = parsePlaylistFile(PLS);
         expect(sameButTrack(f.playlists[1], f.playlists[2])).toBe(true);
         expect(sameButTrack(f.playlists[0], f.playlists[1])).toBe(false);
+    });
+});
+
+describe('source header names', () => {
+    const asm = [
+        'ALPHA',
+        '\t.word\t10,20,1,2',
+        '\t.long\t01000000h',
+        'BRAVO:\t.word 4,4,0,0',
+        '\t.long 01000100h ; comment',
+        'CHARLIE',
+        '\t.word 4,4,0,0',
+        '\t.long 01000100h',
+        'NOTHDR',
+        '\t.word 1,2,3',
+        '\tmovi a0,a1',
+    ].join('\n');
+    it('reads labelled headers', () => {
+        const h = parseSourceHeaders(asm, 'x.asm');
+        expect(h.map((x) => x.label)).toEqual(['ALPHA', 'BRAVO', 'CHARLIE']);
+        expect(h[0].values).toEqual([10, 20, 1, 2, 0x1000000]);
+    });
+    it('matches ROM headers by their bytes', () => {
+        const prog = new Uint8Array(64);
+        const v = new DataView(prog.buffer);
+        const put = (o: number, w: number, h: number, sag: number) => {
+            v.setUint16(o, w, true);
+            v.setUint16(o + 2, h, true);
+            v.setUint32(o + 8, sag, true);
+        };
+        put(0, 4, 4, 0x1000100);
+        put(16, 4, 4, 0x1000100);
+        put(32, 9, 9, 0x2000000);
+        const m = nameFromSource(
+            prog,
+            [0, 16, 32],
+            parseSourceHeaders(asm, 'x.asm'),
+        );
+        expect(m.get(0)?.label).toBe('BRAVO');
+        expect(m.get(16)?.label).toBe('CHARLIE');
+        expect(m.has(32)).toBe(false);
+    });
+});
+
+describe('IPS and OKI ADPCM', () => {
+    it('applies records and runs', () => {
+        const enc = (s: string) => [...s].map((c) => c.charCodeAt(0));
+        const patch = new Uint8Array([
+            ...enc('PATCH'),
+            0,
+            0,
+            1,
+            0,
+            2,
+            0xaa,
+            0xbb,
+            0,
+            0,
+            6,
+            0,
+            0,
+            0,
+            3,
+            0x11,
+            ...enc('EOF'),
+        ]);
+        expect([...applyIps(new Uint8Array(8), patch)]).toEqual([
+            0, 0xaa, 0xbb, 0, 0, 0, 0x11, 0x11, 0x11,
+        ]);
+    });
+    it('finds chip numbers in names', () => {
+        expect(chipToken('game_u54.ips')).toBe('u54');
+        expect(chipToken('x-u2.bin')).toBe('u2');
+        expect(chipToken('program.bin')).toBeUndefined();
+    });
+    it('decodes ADPCM nibbles', () => {
+        const pcm = decodeOkiAdpcm(new Uint8Array([0x77, 0x00]));
+        expect(pcm.length).toBe(4);
+        expect(pcm[1]).toBeGreaterThan(pcm[0]);
+        expect(pcm[0]).toBeGreaterThan(0);
     });
 });

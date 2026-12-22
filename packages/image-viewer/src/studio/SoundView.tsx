@@ -264,7 +264,12 @@ export function SoundCatalog({
                                     const sm = samples.get(s.path);
                                     if (!sm) return null;
                                     name = fileName(sm.path);
-                                    sub = sm.kind === 'aiff' ? 'AIFF' : 'WAV';
+                                    sub =
+                                        sm.kind === 'aiff'
+                                            ? 'AIFF'
+                                            : sm.kind === 'vox'
+                                              ? 'OKI ADPCM'
+                                              : 'WAV';
                                 }
                                 return (
                                     <Item
@@ -1006,7 +1011,14 @@ function SampleView({
                                 sm.path.slice(0, -fileName(sm.path).length) ||
                                     '.',
                             ],
-                            ['Type', sm.kind === 'aiff' ? 'AIFF' : 'WAV'],
+                            [
+                                'Type',
+                                sm.kind === 'aiff'
+                                    ? 'AIFF'
+                                    : sm.kind === 'vox'
+                                      ? 'OKI ADPCM'
+                                      : 'WAV',
+                            ],
                             [
                                 'Rate',
                                 buffer
