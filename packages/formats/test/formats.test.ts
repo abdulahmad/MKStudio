@@ -10,7 +10,9 @@ import {
     cleanSheetFor,
     Disc,
     decodeDmaControl,
+    decodeGraSprite,
     decodeHeader,
+    decodeLzw,
     decodeOkiAdpcm,
     detectBoard,
     encodeHeader,
@@ -936,5 +938,28 @@ describe('IPS and OKI ADPCM', () => {
         expect(pcm.length).toBe(4);
         expect(pcm[1]).toBeGreaterThan(pcm[0]);
         expect(pcm[0]).toBeGreaterThan(0);
+    });
+});
+
+describe('DOS .GRA', () => {
+    it('decodes run-coded sprites', () => {
+        const codes = [
+            (1 << 1) | 1, // 1 see-through
+            (2 << 10) | (7 << 2) | 2, // 2 of colour 7
+            (1 << 2) | 0, // 1 literal
+        ];
+        const bytes = new Uint8Array(16);
+        const v = new DataView(bytes.buffer);
+        codes.forEach((c, i) => v.setUint32(i * 4, c, true));
+        bytes[12] = 9;
+        const r = decodeGraSprite(bytes, 0, 4, 1);
+        expect(r && [...r.pixels]).toEqual([0, 7, 7, 9]);
+        expect(decodeGraSprite(bytes, 0, 2, 1)).toBeUndefined();
+    });
+    it('decodes GIF-style LZW', () => {
+        // clear, 1, (new code 6 = "1 1"), end at 3 bits
+        expect([...decodeLzw(new Uint8Array([0x8c, 0x0b]), 2, 3)]).toEqual([
+            1, 1, 1,
+        ]);
     });
 });
