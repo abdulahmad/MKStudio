@@ -1134,6 +1134,13 @@ export async function expandDiscs(
     const used = new Set<string>();
     const paths = [...src.files.keys()];
     const lower = new Map(paths.map((p) => [p.toLowerCase(), p]));
+    // Every path's tails (a/b/c -> b/c, c), to spot unpacked copies of a disc.
+    const looseTails = new Set<string>();
+    for (const p of paths) {
+        const parts = p.toLowerCase().split('/');
+        for (let i = 1; i < parts.length; i++)
+            looseTails.add(parts.slice(i).join('/'));
+    }
     const mount = async (
         imagePath: string,
         label: string,
@@ -1148,6 +1155,19 @@ export async function expandDiscs(
             if (!fmt) return;
             const disc = new Disc(read, fmt, base);
             const list = await disc.list();
+            // A disc whose files already sit unpacked in the folder adds
+            // nothing but a second copy of each: leave it closed.
+            const copied = list.filter((f) =>
+                looseTails.has(f.path.toLowerCase()),
+            ).length;
+            if (list.length && copied >= list.length * 0.8) {
+                discs.push({
+                    path: label,
+                    files: 0,
+                    error: 'its files are already in the folder, unpacked',
+                });
+                return;
+            }
             const root = `${label.replace(/\.[^./]*$/, '')}`;
             for (const f of list) {
                 const p = `${root}/${f.path}`;
