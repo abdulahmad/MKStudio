@@ -43,6 +43,8 @@ export interface GraFrame {
     offset: number;
     /** One palette index per pixel; 0 is see-through in sprite files. */
     pixels: Uint8Array;
+    /** Its own palette (index in the file's palettes), when one is named for it. */
+    palette?: number;
 }
 
 export interface GraFile {
@@ -471,18 +473,74 @@ export function findGraSprites(
             seen.add(key);
             out.push({ ...r, name: s.name });
         }
-        if (out.length) return out;
     }
-    for (let o = table.dataBase; o + 12 <= exe.length; o += 2) {
-        const r = recordAt(o);
-        if (!r) continue;
-        const key = `${r.slot}:${r.offset}:${r.width}:${r.height}`;
+    if (!out.length)
+        for (let o = table.dataBase; o + 12 <= exe.length; o += 2) {
+            const r = recordAt(o);
+            if (!r) continue;
+            const key = `${r.slot}:${r.offset}:${r.width}:${r.height}`;
+            if (seen.has(key) || !fits(r)) continue;
+            seen.add(key);
+            out.push({
+                ...r,
+                name: `${baseOf(table.slots.get(r.slot) as string)} ${hex(r.offset)}`,
+            });
+        }
+    // Background pieces: 8-byte records { u16 w, u16 h, u32 ref } with no
+    // anim point, read for files nothing above found pieces in.
+    const covered = new Set(out.map((r) => r.slot));
+    for (let o = table.dataBase; o + 8 <= exe.length; o += 2) {
+        const ref = v.getUint32(o + 4, true);
+        const slot = ref >>> 24;
+        if (covered.has(slot)) continue;
+        const name = table.slots.get(slot);
+        if (!name) continue;
+        const data = files.get(name);
+        const offset = ref & 0xffffff;
+        const width = v.getUint16(o, true);
+        const height = v.getUint16(o + 2, true);
+        if (!data || offset >= data.length || offset & 3) continue;
+        if (width < 1 || width > 400 || height < 1 || height > 300) continue;
+        const r = { name: '', slot, offset, width, height, x: 0, y: 0 };
+        const key = `${slot}:${offset}:${width}:${height}`;
         if (seen.has(key) || !fits(r)) continue;
         seen.add(key);
-        out.push({
-            ...r,
-            name: `${baseOf(table.slots.get(r.slot) as string)} ${hex(r.offset)}`,
-        });
+        out.push({ ...r, name: `${baseOf(name)} ${hex(offset)}` });
+    }
+    return out;
+}
+
+/**
+ * Lists of palettes (a data symbol ending in PALS holding u32 pointers to
+ * palette records), by the list's name without PALS: background files
+ * (FU1HDRS) draw with the list of the same stem (FU1PALS).
+ */
+export function findGraPaletteLists(
+    exe: Uint8Array,
+    table: GraTable,
+    symbols: WatcomSymbol[],
+): Map<string, GraPalette[]> {
+    const v = new DataView(exe.buffer, exe.byteOffset, exe.length);
+    const out = new Map<string, GraPalette[]>();
+    for (const s of symbols) {
+        if (s.segment !== 2 || !/PALS$/i.test(s.name)) continue;
+        const list: GraPalette[] = [];
+        const seen = new Set<number>();
+        for (let i = 0; i < 64; i++) {
+            const at = table.dataBase + s.offset + i * 4;
+            if (at + 4 > exe.length) break;
+            const ptr = v.getUint32(at, true);
+            const colors = readGraPalette(exe, table.dataBase + ptr);
+            if (!colors) break;
+            if (seen.has(ptr)) continue;
+            seen.add(ptr);
+            list.push({
+                name: `${s.name} ${list.length + 1}`,
+                colors: Uint16Array.from([0, ...colors]),
+            });
+        }
+        if (list.length)
+            out.set(s.name.toUpperCase().replace(/PALS$/, ''), list);
     }
     return out;
 }
@@ -578,6 +636,28 @@ export function pickGraPalette(
     return Math.max(0, best);
 }
 
+/**
+ * A frame's own palette: the longest palette name (without _P) that starts
+ * the frame's name, at least 3 letters (a morph frame named like its
+ * palette).
+ */
+export function framePalette(
+    frame: string,
+    palettes: GraPalette[],
+): number | undefined {
+    const name = frame.toUpperCase();
+    let best: number | undefined;
+    let bestLen = 2;
+    palettes.forEach((p, i) => {
+        const bare = p.name.toUpperCase().replace(/_?P$/, '');
+        if (bare.length > bestLen && name.startsWith(bare)) {
+            best = i;
+            bestLen = bare.length;
+        }
+    });
+    return best;
+}
+
 /** Every .GRA file of a DOS port, read with its .EXE. */
 export function readDosGraphics(
     exe: Uint8Array | undefined,
@@ -589,6 +669,7 @@ export function readDosGraphics(
     for (const [n, b] of files) byName.set(`${baseOf(n).toUpperCase()}.GRA`, b);
     const sprites = new Map<string, GraFrame[]>();
     let palettes: GraPalette[] = [];
+    let lists = new Map<string, GraPalette[]>();
     if (exe) {
         const sizes = new Map<string, number>();
         for (const [n, b] of byName) sizes.set(n, b.length);
@@ -597,6 +678,7 @@ export function readDosGraphics(
         else {
             const symbols = readWatcomGlobals(exe);
             palettes = findGraPalettes(exe, table, symbols);
+            lists = findGraPaletteLists(exe, table, symbols);
             for (const r of findGraSprites(exe, table, byName, symbols)) {
                 const name = table.slots.get(r.slot) as string;
                 const data = byName.get(name) as Uint8Array;
@@ -637,12 +719,17 @@ export function readDosGraphics(
             (a, b) => a.offset - b.offset,
         );
         if (!frames.length) continue;
+        // A background file draws with its palette list first.
+        const stem = baseOf(path).toUpperCase().replace(/HDRS$/, '');
+        const own = lists.get(stem) ?? [];
+        const all = [...own, ...palettes];
+        for (const f of frames) f.palette = framePalette(f.name, all);
         out.push({
             file: path,
             kind: 'sprites',
             frames,
-            palettes,
-            palette: pickGraPalette(path, frames, palettes),
+            palettes: all,
+            palette: own.length ? 0 : pickGraPalette(path, frames, all),
         });
     }
     return { files: out, warnings };

@@ -39,6 +39,23 @@ function unpackBits(src: Uint8Array, p: number, out: Uint8Array): number {
     return p - start;
 }
 
+/** How many bytes a ByteRun1 stream unpacks to. */
+function countUnpacked(src: Uint8Array): number {
+    let n = 0;
+    let p = 0;
+    while (p < src.length) {
+        const c = src[p++];
+        if (c < 128) {
+            n += c + 1;
+            p += c + 1;
+        } else if (c > 128) {
+            n += 257 - c;
+            p++;
+        }
+    }
+    return n;
+}
+
 /** Reads the FORM at `offset`; undefined if it is not a picture. */
 export function readIffPicture(
     bytes: Uint8Array,
@@ -96,18 +113,26 @@ export function readIffPicture(
             pixels.set(row.subarray(0, width), y * width);
         }
     } else {
-        const rowBytes = ((width + 15) >> 4) * 2;
-        const plane = new Uint8Array(rowBytes);
-        let q = 0;
+        // Rows of each plane, interleaved; the packing may run across plane
+        // and row ends, so the whole body is unpacked first.
+        let rowBytes = ((width + 15) >> 4) * 2;
+        let plain = new Uint8Array(rowBytes * planes * height);
+        let got = plain.length;
+        if (compression === 1) {
+            unpackBits(src, 0, plain);
+            got = countUnpacked(src);
+        } else plain.set(src.subarray(0, plain.length));
+        // Some writers pad plane rows to bytes, not words (MK3 DOS).
+        const byteRows = ((width + 7) >> 3) * planes * height;
+        if (got >= byteRows && got < plain.length) {
+            rowBytes = (width + 7) >> 3;
+            plain = plain.subarray(0, byteRows);
+        }
         for (let y = 0; y < height; y++)
             for (let b = 0; b < planes; b++) {
-                if (compression === 1) q += unpackBits(src, q, plane);
-                else {
-                    plane.set(src.subarray(q, q + rowBytes));
-                    q += rowBytes;
-                }
+                const row = (y * planes + b) * rowBytes;
                 for (let x = 0; x < width; x++)
-                    if (plane[x >> 3] & (0x80 >> (x & 7)))
+                    if (plain[row + (x >> 3)] & (0x80 >> (x & 7)))
                         pixels[y * width + x] |= 1 << b;
             }
     }

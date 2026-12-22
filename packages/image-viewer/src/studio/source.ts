@@ -50,6 +50,7 @@ import {
 } from '@mkstudio/formats';
 import { BufferPtr } from '@mkstudio/formats/img/BufferPtr';
 import { processPaletteInFormat } from '@mkstudio/formats/img/palettes';
+import { processMktPcImageFile } from '../asm/mktPcImageFile';
 import { supportedRoms } from '../plugins/arcade-roms/RomInfo';
 import {
     decodeAsRaw,
@@ -166,6 +167,10 @@ export function loadImg(
     entry: FolderEntry,
 ): Promise<ImageLibrary> {
     if (/\.gra$/i.test(entry.path)) return loadGra(src, entry);
+    if (/\.dat$/i.test(entry.path))
+        return cached(src, `img:${entry.path}`, async () =>
+            mktDatLibrary(entry.path, await readBytes(src, entry)),
+        );
     if (/\.(mk3|lbm|iff|pbm)$/i.test(entry.path))
         return cached(src, `img:${entry.path}`, async () =>
             pictureLibrary(
@@ -240,6 +245,36 @@ async function loadGra(
     return graLibrary(g);
 }
 
+/** An MKT PC/PS1 .dat sprite file (the upstream reader) as a library. */
+function mktDatLibrary(path: string, buffer: ArrayBuffer): ImageLibrary {
+    const { images, palettes } = processMktPcImageFile({ name: path, buffer });
+    const base = path.slice(path.lastIndexOf('/') + 1).replace(/\.[^.]*$/, '');
+    return graLibrary({
+        file: path,
+        kind: 'sprites',
+        frames: images.map((im, i) => ({
+            name: `${base} ${String(i).padStart(3, '0')}`,
+            width: im.width,
+            height: im.height,
+            x: im.xOffset,
+            y: im.yOffset,
+            offset: im.dataOffset,
+            pixels: im.data,
+            palette: im.paletteId < palettes.length ? im.paletteId : undefined,
+        })),
+        palettes: palettes.map((p, i) => ({
+            name: `${base} palette ${p.id ?? i}`,
+            colors: Uint16Array.from(
+                p.rgb.map(
+                    ([r, g, b]) =>
+                        ((r >> 3) << 10) | ((g >> 3) << 5) | (b >> 3),
+                ),
+            ),
+        })),
+        palette: 0,
+    });
+}
+
 /** IFF pictures (MK3 DOS DATA.MK3) as a library: each with its own palette. */
 function pictureLibrary(file: string, pics: IffPicture[]): ImageLibrary {
     const base = file.slice(file.lastIndexOf('/') + 1).replace(/\.[^.]*$/, '');
@@ -290,7 +325,7 @@ function graLibrary(g: GraFile, ownPalettes = false): ImageLibrary {
             yOffset: f.y,
             xSize: f.width,
             ySize: f.height,
-            palette: ownPalettes ? i : g.palette,
+            palette: ownPalettes ? i : (f.palette ?? g.palette),
             imageDataOffset: f.offset,
             dataPointer: 0,
             unused: 0,
