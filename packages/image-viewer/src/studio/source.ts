@@ -40,6 +40,7 @@ import {
     parseImageNameMap,
     parseLod,
     parseSourceHeaders,
+    pickGraPalette,
     readDosGraphics,
     readImgLibrary,
     readZipEntry,
@@ -188,19 +189,39 @@ function dosGraphics(src: SourceFolder) {
         const exes = [...src.files]
             .filter(([p, f]) => /\.exe$/i.test(p) && f.size <= 16 * 1024 * 1024)
             .map(([p]) => p);
-        let best: ReturnType<typeof readDosGraphics> | undefined;
-        let bestCount = -1;
+        // The .EXE that draws the most frames gives the frames; one with
+        // debug information (names, palettes) names them. GOG's MK2 .EXE
+        // has the tables but no debug information, for example.
+        type Read = ReturnType<typeof readDosGraphics>;
+        const frames = (r: Read) =>
+            r.files.reduce((n, g) => n + g.frames.length, 0);
+        const palettes = (r: Read) =>
+            Math.max(0, ...r.files.map((g) => g.palettes.length));
+        let best: Read | undefined;
+        let named: Read | undefined;
         for (const path of exes) {
             const f = src.files.get(path) as File;
             const r = readDosGraphics(
                 new Uint8Array(await f.arrayBuffer()),
                 files,
             );
-            const count = r.files.reduce((n, g) => n + g.frames.length, 0);
-            if (count > bestCount) {
-                best = r;
-                bestCount = count;
+            if (!best || frames(r) > frames(best)) best = r;
+            if (palettes(r) && (!named || palettes(r) > palettes(named)))
+                named = r;
+        }
+        if (best && named && best !== named) {
+            const byPlace = new Map<string, GraFile>();
+            for (const g of named.files) byPlace.set(g.file, g);
+            for (const g of best.files) {
+                const n = byPlace.get(g.file);
+                if (!n || g.kind !== 'sprites') continue;
+                const names = new Map(n.frames.map((f) => [f.offset, f.name]));
+                for (const f of g.frames)
+                    f.name = names.get(f.offset) ?? f.name;
+                g.palettes = n.palettes;
+                g.palette = pickGraPalette(g.file, g.frames, g.palettes);
             }
+            best.warnings = best.warnings.filter((w) => !/debug names/.test(w));
         }
         return best ?? readDosGraphics(undefined, files);
     });
