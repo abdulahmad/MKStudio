@@ -21,8 +21,11 @@ import {
     type FoundName,
     type FrameLists,
     findFrameLists,
+    findFtrNames,
+    findFtrPalettes,
     findIffPictures,
     fitNameMap,
+    ftrPalettesFor,
     type GraFile,
     type IffPicture,
     type Image,
@@ -42,7 +45,9 @@ import {
     parseSourceHeaders,
     pickGraPalette,
     readDosGraphics,
+    readFtr,
     readImgLibrary,
+    readLinearExe,
     readZipEntry,
     type SourceHeader,
     sectorFormatOf,
@@ -167,6 +172,17 @@ export function loadImg(
     entry: FolderEntry,
 ): Promise<ImageLibrary> {
     if (/\.gra$/i.test(entry.path)) return loadGra(src, entry);
+    if (/\.ftr$/i.test(entry.path))
+        return cached(src, `img:${entry.path}`, async () => {
+            const { names, sets } = await ftrPalettes(src, entry.path);
+            return graLibrary(
+                readFtr(
+                    new Uint8Array(await readBytes(src, entry)),
+                    entry.path,
+                    ftrPalettesFor(entry.path, names, sets),
+                ),
+            );
+        });
     if (/\.dat$/i.test(entry.path))
         return cached(src, `img:${entry.path}`, async () =>
             mktDatLibrary(entry.path, await readBytes(src, entry)),
@@ -402,6 +418,25 @@ function dosGraphics(src: SourceFolder) {
             best.warnings = best.warnings.filter((w) => !/debug names/.test(w));
         }
         return best ?? readDosGraphics(undefined, files);
+    });
+}
+
+/**
+ * MK3 DOS: the fighters' palettes and .FTR names from the .EXE beside the
+ * .FTR files (once per folder; none if no .EXE there has them).
+ */
+function ftrPalettes(src: SourceFolder, path: string) {
+    const dir = dirOf(path);
+    return cached(src, `ftrexe:${dir}`, async () => {
+        for (const [p, f] of src.files) {
+            if (!/\.exe$/i.test(p) || dirOf(p) !== dir) continue;
+            if (f.size > 16 * 1024 * 1024) continue;
+            const objs = readLinearExe(new Uint8Array(await f.arrayBuffer()));
+            const names = findFtrNames(objs);
+            if (!names.length) continue;
+            return { names, sets: findFtrPalettes(objs) };
+        }
+        return { names: [] as string[], sets: [] };
     });
 }
 

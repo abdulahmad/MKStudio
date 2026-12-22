@@ -24,6 +24,8 @@ export const KIND_BY_EXT: Record<string, AssetKind> = {
     MK3: 'img',
     LBM: 'img',
     PBM: 'img',
+    // MK3 DOS fighter files.
+    FTR: 'img',
     LOD: 'lod',
     IRW: 'irw',
     TBL: 'table',

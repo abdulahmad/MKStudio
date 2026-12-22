@@ -10,6 +10,7 @@ import {
     cleanSheetFor,
     Disc,
     decodeDmaControl,
+    decodeFtrRuns,
     decodeGraSprite,
     decodeHeader,
     decodeLzw,
@@ -17,10 +18,12 @@ import {
     detectBoard,
     encodeHeader,
     findFrameLists,
+    findFtrNames,
     findIffPictures,
     findRiffWaves,
     findStrikeTable,
     fitNameMap,
+    ftrRunsToPixels,
     headerPattern,
     indexFolder,
     isIrw,
@@ -1011,6 +1014,33 @@ describe('IFF pictures and packed WAVs', () => {
         expect(findRiffWaves(all)).toEqual([
             { start: 0, end: 12 },
             { start: 12, end: 30 },
+        ]);
+    });
+});
+
+describe('MK3 DOS .FTR frames', () => {
+    // Bits by hand: skip 1 (0 00001), has a count (1), count 2 (0 0010),
+    // colour 3 (00011), one more (101), skip 0 (0 00000), row ends (0).
+    const bits = '000001' + '1' + '00010' + '00011' + '101' + '000000' + '0';
+    const word = Number.parseInt(bits.padEnd(32, '0'), 2);
+    const data = new Uint8Array(4);
+    new DataView(data.buffer).setUint32(0, word, true);
+
+    it('decodes runs from the bit stream', () => {
+        expect([...decodeFtrRuns(data, 6, 5)]).toEqual([1, 2, 3, 4, 0, 0]);
+    });
+
+    it('lays runs out as rows, 0 see-through', () => {
+        const px = ftrRunsToPixels(Uint8Array.from([1, 2, 3, 4, 0, 0]), 3, 1);
+        expect([...px]).toEqual([0, 4, 5]);
+    });
+
+    it('finds the .FTR name list in 13-byte slots', () => {
+        const text = 'xx\0AAA.FTR\0\0\0\0\0\0BB.FTR\0\0\0\0\0\0\0yy';
+        const bytes = Uint8Array.from(text, (c) => c.charCodeAt(0));
+        expect(findFtrNames([{ base: 0, bytes }])).toEqual([
+            'AAA.FTR',
+            'BB.FTR',
         ]);
     });
 });

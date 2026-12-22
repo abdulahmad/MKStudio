@@ -13,6 +13,7 @@ export * from './img/parse-image-header';
 export * from './ips';
 export * from './irw';
 export * from './lod';
+export * from './mk3-ftr';
 export * from './name-map';
 export * from './names';
 export * from './oki-adpcm';
