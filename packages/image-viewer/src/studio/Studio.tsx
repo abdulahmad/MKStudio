@@ -310,7 +310,7 @@ export function Studio({ onClassic }: StudioProps) {
     );
 
     const subtitle = source
-        ? `${source.name} · ${source.index.byKind.img.length} IMG · ${source.index.byKind.lod.length} LOD · ${source.index.backgrounds.length} backgrounds · ${romSets.length} ROM sets${discs.length ? ` · ${discs.map((d) => (d.error ? `${fileName(d.path)}: unreadable` : `${fileName(d.path)} (${d.files} files${d.locked ? `, ${d.locked} password protected` : ''})`)).join(', ')}` : ''}`
+        ? `${source.name} · ${source.index.byKind.img.length} IMG · ${source.index.byKind.lod.length} LOD · ${source.index.backgrounds.length} backgrounds · ${romSets.length} ROM sets${discs.length ? ` · ${discs.map((d) => (d.error ? `${fileName(d.path)}: ${/already/.test(d.error) ? 'already unpacked here' : 'unreadable'}` : `${fileName(d.path)} (${d.files} files${d.locked ? `, ${d.locked} password protected` : ''})`)).join(', ')}` : ''}`
         : 'Open a source folder to begin';
 
     return (
