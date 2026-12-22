@@ -30,6 +30,8 @@ export interface GraPalette {
     name: string;
     /** 15-bit colours, 0RRRRRGGGGGBBBBB. */
     colors: Uint16Array;
+    /** Where its record sits in the .EXE, when known. */
+    at?: number;
 }
 
 export interface GraFrame {
@@ -427,6 +429,13 @@ export interface GraSpriteRef {
     height: number;
     x: number;
     y: number;
+    /** Where the record sits in the .EXE. */
+    at: number;
+    /**
+     * A palette record's .EXE offset when the record carries one (a 16-byte
+     * record: the 12 bytes then a u32 palette pointer).
+     */
+    palette?: number;
 }
 
 /**
@@ -455,7 +464,26 @@ export function findGraSprites(
         const data = files.get(name);
         const offset = ref & 0xffffff;
         if (!data || offset >= data.length || offset & 3) return;
-        return { name: '', slot: ref >>> 24, offset, width, height, x, y };
+        return {
+            name: '',
+            slot: ref >>> 24,
+            offset,
+            width,
+            height,
+            x,
+            y,
+            at: o,
+        };
+    };
+    // A u32 after the record that points at a palette (and cannot start
+    // another record: its height half would be 0 or its width negative).
+    const paletteAfter = (o: number): number | undefined => {
+        if (o + 16 > exe.length) return undefined;
+        const ptr = v.getUint32(o + 12, true);
+        if (!ptr) return undefined;
+        const at = table.dataBase + ptr;
+        if (at >= exe.length || !readGraPalette(exe, at)) return undefined;
+        return at;
     };
     const out: GraSpriteRef[] = [];
     const seen = new Set<string>();
@@ -471,7 +499,7 @@ export function findGraSprites(
             const key = `${r.slot}:${r.offset}:${r.width}:${r.height}`;
             if (seen.has(key) || !fits(r)) continue;
             seen.add(key);
-            out.push({ ...r, name: s.name });
+            out.push({ ...r, name: s.name, palette: paletteAfter(r.at) });
         }
     }
     // Records no symbol names: searched for, in files the names missed.
@@ -485,6 +513,7 @@ export function findGraSprites(
         out.push({
             ...r,
             name: `${baseOf(table.slots.get(r.slot) as string)} ${hex(r.offset)}`,
+            palette: paletteAfter(o),
         });
     }
     // Background pieces: 8-byte records { u16 w, u16 h, u32 ref } with no
@@ -502,7 +531,7 @@ export function findGraSprites(
         const height = v.getUint16(o + 2, true);
         if (!data || offset >= data.length || offset & 3) continue;
         if (width < 1 || width > 400 || height < 1 || height > 300) continue;
-        const r = { name: '', slot, offset, width, height, x: 0, y: 0 };
+        const r = { name: '', slot, offset, width, height, x: 0, y: 0, at: o };
         const key = `${slot}:${offset}:${width}:${height}`;
         if (seen.has(key) || !fits(r)) continue;
         seen.add(key);
@@ -565,6 +594,7 @@ export function findGraPalettes(
                 out.push({
                     name: s.name,
                     colors: Uint16Array.from([0, ...colors]),
+                    at: base + s.offset,
                 });
         }
         return out;
@@ -659,6 +689,15 @@ export function framePalette(
     return best;
 }
 
+/**
+ * Whether two frame names belong to one set: they start with the same two
+ * letters (BIGHO1, BIGHO7; YTSTANC1, YTFORWD1), so a palette carried by one
+ * record does not reach the next character's frames.
+ */
+function samePrefix(a: string, b: string): boolean {
+    return a.length >= 2 && b.length >= 2 && a.slice(0, 2) === b.slice(0, 2);
+}
+
 /** Every .GRA file of a DOS port, read with its .EXE. */
 export function readDosGraphics(
     exe: Uint8Array | undefined,
@@ -671,6 +710,9 @@ export function readDosGraphics(
     const sprites = new Map<string, GraFrame[]>();
     let palettes: GraPalette[] = [];
     let lists = new Map<string, GraPalette[]>();
+    // A frame's palette from its record: .EXE offset of the palette record.
+    const recordPalette = new Map<GraFrame, number>();
+    const recordAt = new Map<GraFrame, number>();
     if (exe) {
         const sizes = new Map<string, number>();
         for (const [n, b] of byName) sizes.set(n, b.length);
@@ -679,6 +721,12 @@ export function readDosGraphics(
         else {
             const symbols = readWatcomGlobals(exe);
             palettes = findGraPalettes(exe, table, symbols);
+            const known = new Set(palettes.map((p) => p.at));
+            const symbolAt = new Map(
+                symbols
+                    .filter((s) => s.segment === 2)
+                    .map((s) => [table.dataBase + s.offset, s.name]),
+            );
             lists = findGraPaletteLists(exe, table, symbols);
             for (const r of findGraSprites(exe, table, byName, symbols)) {
                 const name = table.slots.get(r.slot) as string;
@@ -686,7 +734,7 @@ export function readDosGraphics(
                 const d = decodeGraSprite(data, r.offset, r.width, r.height);
                 if (!d) continue;
                 const list = sprites.get(name) ?? [];
-                list.push({
+                const frame: GraFrame = {
                     name: r.name,
                     width: r.width,
                     height: r.height,
@@ -694,8 +742,25 @@ export function readDosGraphics(
                     y: r.y,
                     offset: r.offset,
                     pixels: d.pixels,
-                });
+                };
+                list.push(frame);
                 sprites.set(name, list);
+                recordAt.set(frame, r.at);
+                if (r.palette !== undefined) {
+                    recordPalette.set(frame, r.palette);
+                    if (!known.has(r.palette)) {
+                        known.add(r.palette);
+                        const colors = readGraPalette(exe, r.palette);
+                        if (colors)
+                            palettes.push({
+                                name:
+                                    symbolAt.get(r.palette) ??
+                                    `${r.name} palette`,
+                                colors: Uint16Array.from([0, ...colors]),
+                                at: r.palette,
+                            });
+                    }
+                }
             }
             if (!symbols.length)
                 warnings.push(
@@ -724,7 +789,43 @@ export function readDosGraphics(
         const stem = baseOf(path).toUpperCase().replace(/HDRS$/, '');
         const own = lists.get(stem) ?? [];
         const all = [...own, ...palettes];
-        for (const f of frames) f.palette = framePalette(f.name, all);
+        const byAt = new Map<number, number>();
+        all.forEach((p, i) => {
+            if (p.at !== undefined && !byAt.has(p.at)) byAt.set(p.at, i);
+        });
+        // A record that carries a palette sets it for the records after it
+        // (in .EXE order) until the next one, as the arcade's headers do.
+        // A frame's own record palette wins, then one named like the frame
+        // (WOOD1PC1 -> WOOD_P), then the one carried from records before.
+        const mine = new Map<GraFrame, number>();
+        const inherited = new Map<GraFrame, number>();
+        let current: number | undefined;
+        let carrier = '';
+        for (const f of [...frames].sort(
+            (a, b) => (recordAt.get(a) ?? 0) - (recordAt.get(b) ?? 0),
+        )) {
+            const at = recordPalette.get(f);
+            if (at !== undefined) {
+                current = byAt.get(at);
+                carrier = f.name.toUpperCase();
+                if (current !== undefined) mine.set(f, current);
+            } else if (
+                current !== undefined &&
+                samePrefix(carrier, f.name.toUpperCase())
+            )
+                inherited.set(f, current);
+        }
+        // Only a palette with a colour for every pixel counts.
+        for (const f of frames) {
+            let max = 0;
+            for (const p of f.pixels) if (p > max) max = p;
+            const fit = (i: number | undefined) =>
+                i !== undefined && all[i].colors.length > max ? i : undefined;
+            f.palette =
+                fit(mine.get(f)) ??
+                fit(framePalette(f.name, all)) ??
+                fit(inherited.get(f));
+        }
         out.push({
             file: path,
             kind: 'sprites',
