@@ -28,6 +28,8 @@ export const GAME_LABELS = {
     'mk2-dos': 'Mortal Kombat II (DOS)',
     'mk3-dos': 'Mortal Kombat 3 (DOS)',
     'mk3-pc': 'Mortal Kombat 3 (PC disc)',
+    'mk3-ps1': 'Mortal Kombat 3 (PS1 disc)',
+    'umk3-saturn': 'Ultimate MK3 (Saturn disc)',
     // Other Midway games whose art (IMG/BDB/LOD) MKStudio also reads.
     narc: 'NARC (art source)',
     smashtv: 'Smash TV (art source)',
