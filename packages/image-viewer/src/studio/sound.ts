@@ -7,6 +7,7 @@
 import {
     DCS_FRAME_SECONDS,
     decodeOkiAdpcm,
+    findRiffWaves,
     nameSoundStreams,
     OKI_DEFAULT_RATE,
     type Playlist,
@@ -51,9 +52,17 @@ export interface SoundSet {
 }
 
 export interface SampleEntry {
+    /** The file, or for a sample inside a bigger file "<file>/<number>". */
     path: string;
-    kind: 'wav' | 'aiff' | 'vox';
+    kind: 'wav' | 'aiff' | 'vox' | 'u8';
+    /** For a sample inside a bigger file: that file and the byte range. */
+    file?: string;
+    start?: number;
+    end?: number;
 }
+
+/** Raw unsigned 8-bit samples (MK2 DOS .u8): the DOS ports' usual rate. */
+const RAW_U8_RATE = 11025;
 
 export interface SoundIndex {
     sets: SoundSet[];
@@ -111,6 +120,24 @@ export async function scanSound(src: SourceFolder): Promise<SoundIndex> {
             samples.push({ path, kind: 'aiff' });
         } else if (/\.vox$/.test(lc) && file.size <= 16 * 1024 * 1024) {
             samples.push({ path, kind: 'vox' });
+        } else if (/\.u8$/.test(lc) && file.size <= 16 * 1024 * 1024) {
+            samples.push({ path, kind: 'u8' });
+        } else if (/\.asg$/.test(lc) && file.size <= 64 * 1024 * 1024) {
+            // WAV files stored one after another (MK3 DOS).
+            try {
+                findRiffWaves(new Uint8Array(await file.arrayBuffer())).forEach(
+                    (w, i) =>
+                        samples.push({
+                            path: `${path}/${String(i + 1).padStart(3, '0')}`,
+                            kind: 'wav',
+                            file: path,
+                            start: w.start,
+                            end: w.end,
+                        }),
+                );
+            } catch (e) {
+                warnings.push(`${path}: ${String(e)}`);
+            }
         }
     }
     for (const s of sets) s.item.soundRegions = regions;
@@ -316,9 +343,22 @@ export async function sampleBuffer(
     let p = src.cache.get(key) as Promise<AudioBuffer> | undefined;
     if (!p) {
         p = (async () => {
-            const file = src.files.get(s.path);
+            const file = src.files.get(s.file ?? s.path);
             if (!file) throw new Error('file missing');
-            const bytes = await file.arrayBuffer();
+            let bytes = await file.arrayBuffer();
+            if (s.start !== undefined) bytes = bytes.slice(s.start, s.end);
+            if (s.kind === 'u8') {
+                const raw = new Uint8Array(bytes);
+                const buf = audioContext().createBuffer(
+                    1,
+                    Math.max(1, raw.length),
+                    RAW_U8_RATE,
+                );
+                const ch = buf.getChannelData(0);
+                for (let i = 0; i < raw.length; i++)
+                    ch[i] = (raw[i] - 128) / 128;
+                return buf;
+            }
             if (s.kind === 'aiff') return aiffToBuffer(bytes);
             if (s.kind === 'vox') {
                 const pcm = decodeOkiAdpcm(new Uint8Array(bytes));

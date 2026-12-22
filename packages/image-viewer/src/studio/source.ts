@@ -21,8 +21,10 @@ import {
     type FoundName,
     type FrameLists,
     findFrameLists,
+    findIffPictures,
     fitNameMap,
     type GraFile,
+    type IffPicture,
     type Image,
     type ImageLibrary,
     indexFolder,
@@ -163,6 +165,13 @@ export function loadImg(
     entry: FolderEntry,
 ): Promise<ImageLibrary> {
     if (/\.gra$/i.test(entry.path)) return loadGra(src, entry);
+    if (/\.(mk3|lbm|iff|pbm)$/i.test(entry.path))
+        return cached(src, `img:${entry.path}`, async () =>
+            pictureLibrary(
+                entry.path,
+                findIffPictures(new Uint8Array(await readBytes(src, entry))),
+            ),
+        );
     return cached(src, `img:${entry.path}`, async () =>
         readImgLibrary(await readBytes(src, entry), entry.path),
     );
@@ -210,8 +219,34 @@ async function loadGra(
     return graLibrary(g);
 }
 
+/** IFF pictures (MK3 DOS DATA.MK3) as a library: each with its own palette. */
+function pictureLibrary(file: string, pics: IffPicture[]): ImageLibrary {
+    const base = file.slice(file.lastIndexOf('/') + 1).replace(/\.[^.]*$/, '');
+    return graLibrary(
+        {
+            file,
+            kind: 'packed',
+            frames: pics.map((p, i) => ({
+                name: `${base} ${String(i + 1).padStart(3, '0')}`,
+                width: p.width,
+                height: p.height,
+                x: 0,
+                y: 0,
+                offset: p.offset,
+                pixels: p.pixels,
+            })),
+            palettes: pics.map((p, i) => ({
+                name: `${base} ${String(i + 1).padStart(3, '0')}`,
+                colors: p.colors,
+            })),
+            palette: 0,
+        },
+        true,
+    );
+}
+
 /** A DOS .GRA file shown as an IMG library: frames as images, palettes as palettes. */
-function graLibrary(g: GraFile): ImageLibrary {
+function graLibrary(g: GraFile, ownPalettes = false): ImageLibrary {
     const palettes = g.palettes.map((p) => {
         // 256 entries, so a pixel past the palette's end draws black.
         const data = new DataView(new ArrayBuffer(512));
@@ -226,7 +261,7 @@ function graLibrary(g: GraFile): ImageLibrary {
             paletteData: data,
         };
     });
-    const images: Image[] = g.frames.map((f) => ({
+    const images: Image[] = g.frames.map((f, i) => ({
         imageHeader: {
             name: f.name,
             flags: 0,
@@ -234,7 +269,7 @@ function graLibrary(g: GraFile): ImageLibrary {
             yOffset: f.y,
             xSize: f.width,
             ySize: f.height,
-            palette: g.palette,
+            palette: ownPalettes ? i : g.palette,
             imageDataOffset: f.offset,
             dataPointer: 0,
             unused: 0,

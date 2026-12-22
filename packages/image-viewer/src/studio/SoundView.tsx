@@ -42,6 +42,13 @@ import {
 } from './sound';
 import type { SourceFolder } from './source';
 
+const SAMPLE_TYPES = {
+    wav: 'WAV',
+    aiff: 'AIFF',
+    vox: 'OKI ADPCM',
+    u8: 'Raw 8-bit',
+} as const;
+
 export type SoundSelection =
     | { kind: 'call'; set: string; row: string }
     | { kind: 'stream'; set: string; index: number }
@@ -210,7 +217,7 @@ export function SoundCatalog({
             <p className="empty-note">
                 {query
                     ? 'Nothing matches.'
-                    : 'No sound here. This tab reads DCS sound ROMs (.u2, u2.rom, su2.l1, .bnk, .snd4), names streams from your sound build lists (.LST, .LOC), lists the sound calls of your playlist file (.PLS), and plays source samples (.WAV, .AIF).'}
+                    : 'No sound here. This tab reads DCS sound ROMs (.u2, u2.rom, su2.l1, .bnk, .snd4), names streams from your sound build lists (.LST, .LOC), lists the sound calls of your playlist file (.PLS), and plays source samples (.WAV, .AIF, OKI .VOX, raw .u8, WAVs packed in .ASG).'}
             </p>
         );
     const sets = new Map(index.sets.map((s) => [s.id, s]));
@@ -264,12 +271,7 @@ export function SoundCatalog({
                                     const sm = samples.get(s.path);
                                     if (!sm) return null;
                                     name = fileName(sm.path);
-                                    sub =
-                                        sm.kind === 'aiff'
-                                            ? 'AIFF'
-                                            : sm.kind === 'vox'
-                                              ? 'OKI ADPCM'
-                                              : 'WAV';
+                                    sub = SAMPLE_TYPES[sm.kind];
                                 }
                                 return (
                                     <Item
@@ -1011,14 +1013,7 @@ function SampleView({
                                 sm.path.slice(0, -fileName(sm.path).length) ||
                                     '.',
                             ],
-                            [
-                                'Type',
-                                sm.kind === 'aiff'
-                                    ? 'AIFF'
-                                    : sm.kind === 'vox'
-                                      ? 'OKI ADPCM'
-                                      : 'WAV',
-                            ],
+                            ['Type', SAMPLE_TYPES[sm.kind]],
                             [
                                 'Rate',
                                 buffer
