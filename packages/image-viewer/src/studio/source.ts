@@ -179,8 +179,181 @@ export function loadImg(
             ),
         );
     return cached(src, `img:${entry.path}`, async () =>
-        readImgLibrary(await readBytes(src, entry), entry.path),
+        withRomPalettes(
+            src,
+            readImgLibrary(await readBytes(src, entry), entry.path),
+        ),
     );
+}
+
+/**
+ * Whether an IMG palette is a stand-in rather than the colours the game
+ * uses: every colour grey, a GREY_P, or a name made from an address
+ * (P0069CFD) by a tool that rebuilt the art from the ROMs.
+ */
+function isStandInPalette(p: Palettes): boolean {
+    const name = p.paletteHeader.name.trim().toUpperCase();
+    if (name === 'GREY_P' || /^P[0-9A-F]{6,8}$/.test(name)) return true;
+    const d = p.paletteData;
+    const n = Math.min(p.paletteHeader.numberOfColors, d.byteLength >> 1);
+    let colour = false;
+    for (let i = 1; i < n && !colour; i++) {
+        const c = d.getUint16(i * 2, true);
+        const r = (c >> 10) & 31;
+        const g = (c >> 5) & 31;
+        const b = c & 31;
+        if (r !== g || g !== b) colour = true;
+    }
+    return n > 1 && !colour;
+}
+
+/** A key for an image's size and pixels (FNV-1a over the indexes). */
+function pixelKey(width: number, height: number, pixels: Uint8Array): string {
+    let h = 0x811c9dc5;
+    for (const p of pixels) h = Math.imul(h ^ p, 0x01000193);
+    return `${width}x${height}:${pixels.length}:${h >>> 0}`;
+}
+
+const pixelIndex = new WeakMap<LoadedRomSet, Map<string, number>>();
+
+/** ROM sprites by size and pixels, to find an IMG image whose name differs. */
+function romByPixels(set: LoadedRomSet): Map<string, number> {
+    let m = pixelIndex.get(set);
+    if (!m) {
+        m = new Map();
+        set.sprites.forEach((meta, i) => {
+            const px = decodeAsRaw(meta, set.gfx);
+            if (!px) return;
+            const n = meta.paddedWidth * meta.height;
+            const k = pixelKey(
+                meta.paddedWidth,
+                meta.height,
+                Uint8Array.from(px.slice(0, n)),
+            );
+            if (!m?.has(k)) m?.set(k, i);
+        });
+        pixelIndex.set(set, m);
+    }
+    return m;
+}
+
+/**
+ * Images whose IMG palette is a stand-in are drawn with the palette the
+ * game draws them with: the same-named image in the folder's ROMs (named
+ * from the user's own source), with the palette the ROMs tab picks for it.
+ */
+async function withRomPalettes(
+    src: SourceFolder,
+    lib: ImageLibrary,
+): Promise<ImageLibrary> {
+    const stand = lib.images.filter((im) => {
+        const p = lib.palettes[im.imageHeader.palette];
+        return !p || isStandInPalette(p);
+    });
+    if (!stand.length) return lib;
+    let sets: RomSetEntry[];
+    try {
+        sets = findRomSets(src);
+    } catch {
+        return lib;
+    }
+    for (const entry of sets) {
+        let set: LoadedRomSet;
+        try {
+            set = await loadRomSet(src, entry);
+        } catch {
+            continue;
+        }
+        const byName = new Map<string, number>();
+        set.names.forEach((n, i) => {
+            if (n && !byName.has(n.label.toUpperCase()))
+                byName.set(n.label.toUpperCase(), i);
+        });
+        // MK1 names a fighter's palette on its stance frame (GOSTANC1A):
+        // the fighter's frames start with the same letters.
+        const stance = new Map<string, number>();
+        set.names.forEach((n, i) => {
+            const m = n?.label.toUpperCase().match(/^([A-Z0-9]+?)STAN/);
+            const a = set.sprites[i].paletteAddr;
+            if (m && a && !stance.has(m[1])) stance.set(m[1], a);
+        });
+        const stanceOf = (name: string) => {
+            const n = name.trim().toUpperCase();
+            let best: string | undefined;
+            for (const k of stance.keys())
+                if (n.startsWith(k) && (!best || k.length > best.length))
+                    best = k;
+            return best === undefined ? undefined : stance.get(best);
+        };
+        const added = new Map<number, number>();
+        let hits = 0;
+        for (const im of stand) {
+            const i =
+                byName.get(im.imageHeader.name.trim().toUpperCase()) ??
+                romByPixels(set).get(
+                    pixelKey(
+                        im.imageHeader.xSize,
+                        im.imageHeader.ySize,
+                        new Uint8Array(
+                            im.imageData.buffer,
+                            im.imageData.byteOffset,
+                            Math.min(
+                                im.imageData.byteLength,
+                                im.imageHeader.xSize * im.imageHeader.ySize,
+                            ),
+                        ),
+                    ),
+                );
+            let max = 0;
+            for (let k = 0; k < im.imageData.byteLength; k++) {
+                const v = im.imageData.getUint8(k);
+                if (v > max) max = v;
+            }
+            const fits = (a: number | undefined) => {
+                const p = romPalette(set.program, a);
+                return p && p.length > max ? a : undefined;
+            };
+            const addr =
+                fits(stanceOf(im.imageHeader.name)) ??
+                (i === undefined ? undefined : set.paletteOf[i]);
+            const rgb = romPalette(set.program, addr);
+            if (
+                addr === undefined ||
+                !rgb ||
+                (i === undefined && addr !== stanceOf(im.imageHeader.name))
+            )
+                continue;
+            let index = added.get(addr);
+            if (index === undefined) {
+                const data = new DataView(new ArrayBuffer(512));
+                rgb.forEach(([r, g, b], k) => {
+                    if (k < 256)
+                        data.setUint16(
+                            k * 2,
+                            ((r >> 3) << 10) | ((g >> 3) << 5) | (b >> 3),
+                            true,
+                        );
+                });
+                index = lib.palettes.length;
+                lib.palettes.push({
+                    paletteHeader: {
+                        ...lib.palettes[0]?.paletteHeader,
+                        name: `ROM ${addr.toString(16).toUpperCase()}`,
+                        numberOfColors: rgb.length,
+                    } as Palettes['paletteHeader'],
+                    paletteData: data,
+                });
+                added.set(addr, index);
+            }
+            im.imageHeader.palette = index;
+            hits++;
+        }
+        if (hits) {
+            lib.libraryHeader.paletteCount = lib.palettes.length;
+            break;
+        }
+    }
+    return lib;
 }
 
 /** Every .GRA file of a DOS port, read with the port's .EXE (once per folder). */
@@ -500,6 +673,8 @@ function fighterPalettes(
     clean: (CleanName | undefined)[],
     /** Whether the palette at addr has a colour for every pixel of sprite i. */
     fits: (i: number, addr: number) => boolean,
+    /** MK1: a fighter's frames draw with the palette its stance frame names. */
+    byStance = false,
 ): (number | undefined)[] {
     const firstOf = (i: number) => {
         const f = frames.frameOf.get(i);
@@ -523,6 +698,24 @@ function fighterPalettes(
     const stemOf = (i: number) =>
         names[i]?.label.replace(/\d+[A-Z]?$/i, '') || undefined;
     const stemPalette = new Map<string, number>();
+    // MK1 names a fighter's palette only on its stance frame (GOSTANC1A,
+    // KSTANCE1A); the fighter's other frames, wherever their table is, start
+    // with the same letters.
+    const stance = new Map<string, number>();
+    if (byStance)
+        sprites.forEach((s, i) => {
+            const m = names[i]?.label.toUpperCase().match(/^([A-Z0-9]+?)STAN/);
+            if (m && s.paletteAddr && !stance.has(m[1]))
+                stance.set(m[1], s.paletteAddr);
+        });
+    const stancePalette = (i: number) => {
+        const n = names[i]?.label.toUpperCase();
+        if (!n) return undefined;
+        let best: string | undefined;
+        for (const k of stance.keys())
+            if (n.startsWith(k) && (!best || k.length > best.length)) best = k;
+        return best === undefined ? undefined : stance.get(best);
+    };
     const out: (number | undefined)[] = [];
     let table: string | undefined;
     let lastFrame: number | undefined;
@@ -559,6 +752,7 @@ function fighterPalettes(
         if (stem) {
             out[i] =
                 ok(stemPalette.get(stem)) ??
+                ok(stancePalette(i)) ??
                 ok(fighterPal) ??
                 ok(lastAny) ??
                 ok(lastFrame) ??
@@ -913,14 +1107,21 @@ export function loadRomSet(
         paletteOf.splice(
             0,
             paletteOf.length,
-            ...fighterPalettes(sprites, frames, names, clean, (i, addr) => {
-                const pal = romPalette(program, addr);
-                if (!pal) return false;
-                const px = decodeAsRaw(sprites[i], gfx);
-                let max = 0;
-                if (px) for (const v of px) if (v > max) max = v;
-                return max < pal.length;
-            }),
+            ...fighterPalettes(
+                sprites,
+                frames,
+                names,
+                clean,
+                (i, addr) => {
+                    const pal = romPalette(program, addr);
+                    if (!pal) return false;
+                    const px = decodeAsRaw(sprites[i], gfx);
+                    let max = 0;
+                    if (px) for (const v of px) if (v > max) max = v;
+                    return max < pal.length;
+                },
+                chosen.mk1,
+            ),
         );
         return {
             entry,
