@@ -17,7 +17,7 @@
  *   4 bytes.
  *
  * File table entries in the .EXE are 24 bytes: { u32 name, u32 size,
- * u8 0x12, 3 pad, 12 zero bytes }. The name is an offset in the data object;
+ * u8 flags (0x12 in MK1; 2, 8... in MK2), 15 zero bytes }. The name is an offset in the data object;
  * names are found by the file's size, so the .EXE must be the one that goes
  * with the .GRA files.
  *
@@ -329,18 +329,31 @@ export function findGraTable(
     const v = new DataView(exe.buffer, exe.byteOffset, exe.length);
     const isEntry = (o: number) =>
         o + 24 <= exe.length &&
-        exe[o + 8] === 0x12 &&
+        // Flags (0x12 in MK1; 2, 8... in MK2), then zeros.
+        exe[o + 8] !== 0 &&
+        exe[o + 9] === 0 &&
+        exe[o + 10] === 0 &&
+        exe[o + 11] === 0 &&
         v.getUint32(o + 12, true) === 0 &&
         v.getUint32(o + 16, true) === 0 &&
         v.getUint32(o + 20, true) === 0 &&
         v.getUint32(o + 4, true) > 0;
+    // The run of entries whose sizes match the most .GRA files.
+    const known = new Set(sizes.values());
     let best: number[] = [];
+    let bestScore = 0;
     for (let o = 0; o + 24 <= exe.length; o += 4) {
         if (!isEntry(o)) continue;
         const run = [o];
         while (isEntry(run[run.length - 1] + 24))
             run.push(run[run.length - 1] + 24);
-        if (run.length > best.length) best = run;
+        const score = run.filter((e) =>
+            known.has(v.getUint32(e + 4, true)),
+        ).length;
+        if (score > bestScore) {
+            best = run;
+            bestScore = score;
+        }
         o = run[run.length - 1];
     }
     if (best.length < 2) return undefined;
@@ -483,16 +496,37 @@ export function findGraPalettes(
     table: GraTable,
     symbols: WatcomSymbol[],
 ): GraPalette[] {
-    const out: GraPalette[] = [];
-    for (const s of symbols) {
-        if (s.segment !== 2 || !/(^|_)P$|PAL$/i.test(s.name)) continue;
-        const colors = readGraPalette(exe, table.dataBase + s.offset);
-        // The colours start at index 1: index 0 is see-through.
-        if (colors)
-            out.push({
-                name: s.name,
-                colors: Uint16Array.from([0, ...colors]),
-            });
+    const named = symbols.filter((s) => /(^|_)P$|PAL$/i.test(s.name));
+    const read = (list: WatcomSymbol[], base: number) => {
+        const out: GraPalette[] = [];
+        for (const s of list) {
+            const colors = readGraPalette(exe, base + s.offset);
+            // The colours start at index 1: index 0 is see-through.
+            if (colors)
+                out.push({
+                    name: s.name,
+                    colors: Uint16Array.from([0, ...colors]),
+                });
+        }
+        return out;
+    };
+    const out = read(
+        named.filter((s) => s.segment === 2),
+        table.dataBase,
+    );
+    // MK2 keeps its palettes in the code object, which sits before the data
+    // object a whole number of 4 KB pages earlier: take the place where the
+    // most of them read as palettes.
+    const code = named.filter((s) => s.segment === 1);
+    if (code.length) {
+        let best: GraPalette[] = [];
+        for (let k = 1; k <= 1024; k++) {
+            const base = table.dataBase - k * 4096;
+            if (base < 0) break;
+            const got = read(code, base);
+            if (got.length > best.length) best = got;
+        }
+        if (best.length >= code.length / 2) out.push(...best);
     }
     return out;
 }
