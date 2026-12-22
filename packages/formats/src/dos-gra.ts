@@ -474,18 +474,19 @@ export function findGraSprites(
             out.push({ ...r, name: s.name });
         }
     }
-    if (!out.length)
-        for (let o = table.dataBase; o + 12 <= exe.length; o += 2) {
-            const r = recordAt(o);
-            if (!r) continue;
-            const key = `${r.slot}:${r.offset}:${r.width}:${r.height}`;
-            if (seen.has(key) || !fits(r)) continue;
-            seen.add(key);
-            out.push({
-                ...r,
-                name: `${baseOf(table.slots.get(r.slot) as string)} ${hex(r.offset)}`,
-            });
-        }
+    // Records no symbol names: searched for, in files the names missed.
+    const named = new Set(out.map((r) => r.slot));
+    for (let o = table.dataBase; o + 12 <= exe.length; o += 2) {
+        const r = recordAt(o);
+        if (!r || named.has(r.slot)) continue;
+        const key = `${r.slot}:${r.offset}:${r.width}:${r.height}`;
+        if (seen.has(key) || !fits(r)) continue;
+        seen.add(key);
+        out.push({
+            ...r,
+            name: `${baseOf(table.slots.get(r.slot) as string)} ${hex(r.offset)}`,
+        });
+    }
     // Background pieces: 8-byte records { u16 w, u16 h, u32 ref } with no
     // anim point, read for files nothing above found pieces in.
     const covered = new Set(out.map((r) => r.slot));

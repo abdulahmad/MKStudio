@@ -33,7 +33,13 @@ export const KIND_BY_EXT: Record<string, AssetKind> = {
 
 export function kindOf(path: string): AssetKind {
     // MKT PC/PS1 sprite files live under an art/ folder (art/fighter/...).
-    if (extOf(path) === 'DAT' && /(^|\/)art\//i.test(path.replace(/\\/g, '/')))
+    // PS1 discs keep them in BGND, CHARS1-3, ENDING and VERSUS folders.
+    if (
+        extOf(path) === 'DAT' &&
+        /(^|\/)(art|bgnd\d*|chars\d*|ending|versus)\//i.test(
+            path.replace(/\\/g, '/'),
+        )
+    )
         return 'img';
     return KIND_BY_EXT[extOf(path)] ?? 'other';
 }
