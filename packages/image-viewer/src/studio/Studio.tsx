@@ -8,6 +8,7 @@ import {
     type BddFile,
     type FolderEntry,
     findStrikeTable,
+    type Image,
     type ImageLibrary,
     type LodFile,
     lodImagesByLibrary,
@@ -1058,7 +1059,20 @@ function ImageStage({
     selection,
 }: StageProps & { lib: ImageLibrary; index: number }) {
     const [origin, setOrigin] = useState(true);
-    const image = lib.images[index];
+    // A palette picked by hand draws every image of the library with it.
+    const [pal, setPal] = useState<{ lib: ImageLibrary; index: number }>();
+    const override = pal?.lib === lib ? pal.index : undefined;
+    const withPal = useCallback(
+        (im: Image): Image =>
+            override === undefined
+                ? im
+                : {
+                      ...im,
+                      imageHeader: { ...im.imageHeader, palette: override },
+                  },
+        [override],
+    );
+    const image = lib.images[index] ? withPal(lib.images[index]) : undefined;
     const placed = useMemo(
         () => (image ? placeImage(lib, image) : undefined),
         [lib, image],
@@ -1082,9 +1096,9 @@ function ImageStage({
         return lib.images.slice(from, from + 14).map((im, k) => ({
             i: from + k,
             label: im.imageHeader.name,
-            placed: placeImage(lib, im),
+            placed: placeImage(lib, withPal(im)),
         }));
-    }, [lib, index]);
+    }, [lib, index, withPal]);
     if (!image) return null;
     const h = image.imageHeader;
     return (
@@ -1141,7 +1155,7 @@ function ImageStage({
                             fileName(lib.filename),
                             lib.images.map((im) => ({
                                 name: im.imageHeader.name,
-                                placed: placeImage(lib, im),
+                                placed: placeImage(lib, withPal(im)),
                             })),
                         )
                     }
@@ -1182,6 +1196,31 @@ function ImageStage({
                 </section>
                 <section>
                     <h2>Palette</h2>
+                    {lib.palettes.length > 1 && (
+                        <label className="field grow">
+                            <span>Draw with</span>
+                            <select
+                                value={h.palette}
+                                title="Draw every image of this library with another palette"
+                                onChange={(e) =>
+                                    setPal({
+                                        lib,
+                                        index: Number(e.target.value),
+                                    })
+                                }
+                            >
+                                {lib.palettes.map((p, i) => (
+                                    <option
+                                        key={p.paletteHeader.name || i}
+                                        value={i}
+                                    >
+                                        {i} · {p.paletteHeader.name || '—'} (
+                                        {p.paletteHeader.numberOfColors})
+                                    </option>
+                                ))}
+                            </select>
+                        </label>
+                    )}
                     <Swatches lib={lib} palette={h.palette} />
                 </section>
                 <section>

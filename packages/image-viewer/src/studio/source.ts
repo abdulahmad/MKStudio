@@ -22,6 +22,8 @@ import {
     type FrameLists,
     findFrameLists,
     fitNameMap,
+    type GraFile,
+    type Image,
     type ImageLibrary,
     indexFolder,
     type LodFile,
@@ -29,12 +31,14 @@ import {
     listZip,
     locateTables,
     nameFromSource,
+    type Palettes,
     parseBdb,
     parseBdd,
     parseCue,
     parseImageNameMap,
     parseLod,
     parseSourceHeaders,
+    readDosGraphics,
     readImgLibrary,
     readZipEntry,
     type SourceHeader,
@@ -158,9 +162,118 @@ export function loadImg(
     src: SourceFolder,
     entry: FolderEntry,
 ): Promise<ImageLibrary> {
+    if (/\.gra$/i.test(entry.path)) return loadGra(src, entry);
     return cached(src, `img:${entry.path}`, async () =>
         readImgLibrary(await readBytes(src, entry), entry.path),
     );
+}
+
+/** Every .GRA file of a DOS port, read with the port's .EXE (once per folder). */
+function dosGraphics(src: SourceFolder) {
+    return cached(src, 'dosgra', async () => {
+        const gras = src.index.entries.filter((e) => /\.gra$/i.test(e.path));
+        const files = new Map<string, Uint8Array>();
+        for (const e of gras)
+            files.set(e.path, new Uint8Array(await readBytes(src, e)));
+        // The .EXE that holds the file table: try each one beside them.
+        const exes = [...src.files]
+            .filter(([p, f]) => /\.exe$/i.test(p) && f.size <= 16 * 1024 * 1024)
+            .map(([p]) => p);
+        let best: ReturnType<typeof readDosGraphics> | undefined;
+        let bestCount = -1;
+        for (const path of exes) {
+            const f = src.files.get(path) as File;
+            const r = readDosGraphics(
+                new Uint8Array(await f.arrayBuffer()),
+                files,
+            );
+            const count = r.files.reduce((n, g) => n + g.frames.length, 0);
+            if (count > bestCount) {
+                best = r;
+                bestCount = count;
+            }
+        }
+        return best ?? readDosGraphics(undefined, files);
+    });
+}
+
+async function loadGra(
+    src: SourceFolder,
+    entry: FolderEntry,
+): Promise<ImageLibrary> {
+    const { files, warnings } = await dosGraphics(src);
+    const g = files.find((f) => f.file === entry.path);
+    if (!g)
+        throw new Error(
+            `${entry.path}: not read${warnings.length ? ` (${warnings.join('; ')})` : ''}`,
+        );
+    return graLibrary(g);
+}
+
+/** A DOS .GRA file shown as an IMG library: frames as images, palettes as palettes. */
+function graLibrary(g: GraFile): ImageLibrary {
+    const palettes = g.palettes.map((p) => {
+        // 256 entries, so a pixel past the palette's end draws black.
+        const data = new DataView(new ArrayBuffer(512));
+        p.colors.forEach((c, i) => {
+            if (i < 256) data.setUint16(i * 2, c, true);
+        });
+        return {
+            paletteHeader: {
+                name: p.name,
+                numberOfColors: p.colors.length,
+            } as Palettes['paletteHeader'],
+            paletteData: data,
+        };
+    });
+    const images: Image[] = g.frames.map((f) => ({
+        imageHeader: {
+            name: f.name,
+            flags: 0,
+            xOffset: f.x,
+            yOffset: f.y,
+            xSize: f.width,
+            ySize: f.height,
+            palette: g.palette,
+            imageDataOffset: f.offset,
+            dataPointer: 0,
+            unused: 0,
+            damageTable0: 0,
+            damageTable1: 0,
+            damageTable2: 0,
+            damageTable3: 0,
+            damageTable4: 0,
+            damageTable5: 0,
+            damageTable: [],
+            frameNumber: 0,
+            ptTable: 0,
+            otherPalettes: 0,
+        },
+        imageData: new DataView(
+            f.pixels.buffer,
+            f.pixels.byteOffset,
+            f.pixels.length,
+        ),
+    }));
+    return {
+        filename: g.file,
+        buffer: new ArrayBuffer(0),
+        libraryHeader: {
+            imageCount: images.length,
+            paletteCount: palettes.length,
+            offset: 0,
+            version: 0,
+            sequenceCount: 0,
+            scriptCount: 0,
+            damageTableCount: 0,
+            format: 0,
+            bufferScripts: [0, 0, 0, 0],
+        },
+        images,
+        palettes,
+        sequences: [],
+        scripts: [],
+    };
 }
 
 export function loadLod(

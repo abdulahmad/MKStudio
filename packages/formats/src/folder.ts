@@ -18,6 +18,8 @@ export type AssetKind =
 
 export const KIND_BY_EXT: Record<string, AssetKind> = {
     IMG: 'img',
+    // DOS ports' graphics, shown as image libraries.
+    GRA: 'img',
     LOD: 'lod',
     IRW: 'irw',
     TBL: 'table',

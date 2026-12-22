@@ -2,6 +2,7 @@ export * from './background';
 export * from './clean-names';
 export * from './dcs-playlist';
 export * from './disc';
+export * from './dos-gra';
 export * from './folder';
 export * from './frames';
 export * from './image-header';

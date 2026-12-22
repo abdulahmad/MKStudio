@@ -327,7 +327,7 @@ export async function sampleBuffer(
                     Math.max(1, pcm.length),
                     OKI_DEFAULT_RATE,
                 );
-                buf.copyToChannel(pcm, 0);
+                buf.copyToChannel(pcm as Float32Array<ArrayBuffer>, 0);
                 return buf;
             }
             return audioContext().decodeAudioData(bytes);
