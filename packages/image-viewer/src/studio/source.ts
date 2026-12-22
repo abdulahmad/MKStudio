@@ -4,6 +4,7 @@
  */
 import {
     applyCleanSheet,
+    applyIps,
     assembleChipSet,
     type BdbFile,
     type BddFile,
@@ -11,6 +12,7 @@ import {
     type CleanName,
     type CleanSheet,
     chipRole,
+    chipToken,
     cleanSheetFor,
     Disc,
     detectBoard,
@@ -26,13 +28,16 @@ import {
     latin1,
     listZip,
     locateTables,
+    nameFromSource,
     parseBdb,
     parseBdd,
     parseCue,
     parseImageNameMap,
     parseLod,
+    parseSourceHeaders,
     readImgLibrary,
     readZipEntry,
+    type SourceHeader,
     sectorFormatOf,
     sniffSectorFormat,
 } from '@mkstudio/formats';
@@ -67,12 +72,62 @@ export function openSourceFolder(fileList: Iterable<File>): SourceFolder {
             name = f.webkitRelativePath.split('/')[0];
         files.set(relPath(f), f);
     }
+    patchWithIps(files);
     return {
         name: name || 'Folder',
         index: indexFolder([...files.keys()]),
         files,
         cache: new Map(),
     };
+}
+
+/**
+ * A folder holding .ips patches next to ROMs (as UMK3+ ships) opens with
+ * each patch applied to the chip of the same number (u54, u63, u2...).
+ * The patch files themselves leave the folder.
+ */
+function patchWithIps(files: Map<string, File>) {
+    const patches = [...files.keys()].filter((p) => /\.ips$/i.test(p));
+    for (const p of patches) {
+        const chip = chipToken(p.slice(p.lastIndexOf('/') + 1));
+        if (!chip) continue;
+        const target = [...files.keys()].find(
+            (q) =>
+                !/\.ips$/i.test(q) &&
+                chipToken(q.slice(q.lastIndexOf('/') + 1)) === chip,
+        );
+        if (!target) continue;
+        const rom = files.get(target) as File;
+        const patch = files.get(p) as File;
+        let bytes: Promise<ArrayBuffer> | undefined;
+        const arrayBuffer = () => {
+            bytes ??= Promise.all([
+                rom.arrayBuffer(),
+                patch.arrayBuffer(),
+            ]).then(([r, q]) => {
+                const out = applyIps(new Uint8Array(r), new Uint8Array(q));
+                return out.buffer.slice(
+                    out.byteOffset,
+                    out.byteOffset + out.byteLength,
+                ) as ArrayBuffer;
+            });
+            return bytes;
+        };
+        files.set(target, {
+            name: rom.name,
+            webkitRelativePath: rom.webkitRelativePath,
+            size: rom.size,
+            type: '',
+            lastModified: rom.lastModified,
+            arrayBuffer,
+            bytes: async () => new Uint8Array(await arrayBuffer()),
+            slice: (start = 0, end = rom.size) => ({
+                arrayBuffer: async () =>
+                    (await arrayBuffer()).slice(start, end),
+            }),
+        } as unknown as File);
+        files.delete(p);
+    }
 }
 
 function cached<T>(
@@ -359,7 +414,12 @@ async function nameRomSprites(
 ): Promise<(FoundName | undefined)[]> {
     const tables = src.index.byKind.table;
     const maps = src.index.entries.filter((e) => /\.csv$/i.test(e.path));
-    if (tables.length === 0 && maps.length === 0)
+    const asm = src.index.entries.filter(
+        (e) =>
+            /\.asm$/i.test(e.path) &&
+            (src.files.get(e.path)?.size ?? 0) <= 4 * 1024 * 1024,
+    );
+    if (tables.length === 0 && maps.length === 0 && asm.length === 0)
         return sprites.map(() => undefined);
     // A few at a time: hundreds of requests at once can fail in the browser.
     // A table that can't be read is skipped, not allowed to stop the load.
@@ -413,6 +473,40 @@ async function nameRomSprites(
         warnings.push(
             `Names: ${m.path} fits this program; it named ${added} more images`,
         );
+    }
+    // Program source (.ASM, original or rebuilt) holds its headers inline.
+    if (asm.length && names.some((n) => !n)) {
+        const headers: SourceHeader[] = [];
+        for (let i = 0; i < asm.length; i += 8)
+            for (const list of await Promise.all(
+                asm.slice(i, i + 8).map(async (e) => {
+                    try {
+                        return parseSourceHeaders(
+                            latin1(new Uint8Array(await readBytes(src, e))),
+                            e.path,
+                        );
+                    } catch {
+                        return [];
+                    }
+                }),
+            ))
+                headers.push(...list);
+        const unnamed = sprites
+            .filter((_, i) => !names[i])
+            .map((s) => s.metaAddr);
+        const found = nameFromSource(program, unnamed, headers);
+        let added = 0;
+        sprites.forEach((s, i) => {
+            const hit = found.get(s.metaAddr);
+            if (hit && !names[i]) {
+                names[i] = hit;
+                added++;
+            }
+        });
+        if (added)
+            warnings.push(
+                `Names: ${added} more images named from ${asm.length} program source files (.ASM)`,
+            );
     }
     return names;
 }

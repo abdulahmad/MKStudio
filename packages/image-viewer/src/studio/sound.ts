@@ -6,7 +6,9 @@
  */
 import {
     DCS_FRAME_SECONDS,
+    decodeOkiAdpcm,
     nameSoundStreams,
+    OKI_DEFAULT_RATE,
     type Playlist,
     type PlaylistFile,
     parsePlaylistFile,
@@ -50,7 +52,7 @@ export interface SoundSet {
 
 export interface SampleEntry {
     path: string;
-    kind: 'wav' | 'aiff';
+    kind: 'wav' | 'aiff' | 'vox';
 }
 
 export interface SoundIndex {
@@ -107,6 +109,8 @@ export async function scanSound(src: SourceFolder): Promise<SoundIndex> {
             samples.push({ path, kind: 'wav' });
         } else if (/\.aiff?$/.test(lc) && file.size <= 64 * 1024 * 1024) {
             samples.push({ path, kind: 'aiff' });
+        } else if (/\.vox$/.test(lc) && file.size <= 16 * 1024 * 1024) {
+            samples.push({ path, kind: 'vox' });
         }
     }
     for (const s of sets) s.item.soundRegions = regions;
@@ -303,7 +307,7 @@ export function streamBuffer(
     return p;
 }
 
-/** WAV and AIFF files as WAV bytes (AIFF is converted: browsers do not all read it). */
+/** WAV, AIFF and OKI ADPCM (.VOX) files as WAV bytes (AIFF is converted: browsers do not all read it). */
 export async function sampleBuffer(
     src: SourceFolder,
     s: SampleEntry,
@@ -316,6 +320,16 @@ export async function sampleBuffer(
             if (!file) throw new Error('file missing');
             const bytes = await file.arrayBuffer();
             if (s.kind === 'aiff') return aiffToBuffer(bytes);
+            if (s.kind === 'vox') {
+                const pcm = decodeOkiAdpcm(new Uint8Array(bytes));
+                const buf = audioContext().createBuffer(
+                    1,
+                    Math.max(1, pcm.length),
+                    OKI_DEFAULT_RATE,
+                );
+                buf.copyToChannel(pcm, 0);
+                return buf;
+            }
             return audioContext().decodeAudioData(bytes);
         })();
         src.cache.set(key, p);
