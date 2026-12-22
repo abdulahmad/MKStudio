@@ -5,6 +5,7 @@ export * from './disc';
 export * from './dos-gra';
 export * from './folder';
 export * from './frames';
+export * from './iff-pbm';
 export * from './image-header';
 export * from './img/library';
 export * from './img/parse-image';

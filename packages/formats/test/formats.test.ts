@@ -17,6 +17,8 @@ import {
     detectBoard,
     encodeHeader,
     findFrameLists,
+    findIffPictures,
+    findRiffWaves,
     findStrikeTable,
     fitNameMap,
     headerPattern,
@@ -960,6 +962,55 @@ describe('DOS .GRA', () => {
         // clear, 1, (new code 6 = "1 1"), end at 3 bits
         expect([...decodeLzw(new Uint8Array([0x8c, 0x0b]), 2, 3)]).toEqual([
             1, 1, 1,
+        ]);
+    });
+});
+
+describe('IFF pictures and packed WAVs', () => {
+    const chunk = (t: string, body: number[]) => {
+        const n = body.length;
+        return [
+            ...[...t].map((c) => c.charCodeAt(0)),
+            (n >>> 24) & 255,
+            (n >>> 16) & 255,
+            (n >>> 8) & 255,
+            n & 255,
+            ...body,
+            ...(n & 1 ? [0] : []),
+        ];
+    };
+    it('reads a PBM inside other bytes', () => {
+        const bmhd = [
+            0, 2, 0, 1, 0, 0, 0, 0, 8, 0, 0, 0, 0, 0, 1, 1, 0, 2, 0, 1,
+        ];
+        const body = [
+            ...[...'PBM '].map((c) => c.charCodeAt(0)),
+            ...chunk('BMHD', bmhd),
+            ...chunk('CMAP', [0, 0, 0, 255, 0, 0]),
+            ...chunk('BODY', [0, 1]),
+        ];
+        const bytes = new Uint8Array([9, 9, ...chunk('FORM', body), 7]);
+        const pics = findIffPictures(bytes);
+        expect(pics.length).toBe(1);
+        expect(pics[0].offset).toBe(2);
+        expect([...pics[0].pixels]).toEqual([0, 1]);
+        expect(pics[0].colors[1]).toBe(31 << 10);
+    });
+    it('splits WAVs stored back to back', () => {
+        const wav = (n: number) => {
+            const b = new Uint8Array(8 + n);
+            b.set([...'RIFF'].map((c) => c.charCodeAt(0)));
+            new DataView(b.buffer).setUint32(4, n, true);
+            b.set(
+                [...'WAVE'].map((c) => c.charCodeAt(0)),
+                8,
+            );
+            return [...b];
+        };
+        const all = new Uint8Array([...wav(4), ...wav(10)]);
+        expect(findRiffWaves(all)).toEqual([
+            { start: 0, end: 12 },
+            { start: 12, end: 30 },
         ]);
     });
 });

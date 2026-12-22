@@ -20,6 +20,10 @@ export const KIND_BY_EXT: Record<string, AssetKind> = {
     IMG: 'img',
     // DOS ports' graphics, shown as image libraries.
     GRA: 'img',
+    // IFF pictures (MK3 DOS keeps them in DATA.MK3).
+    MK3: 'img',
+    LBM: 'img',
+    PBM: 'img',
     LOD: 'lod',
     IRW: 'irw',
     TBL: 'table',
