@@ -61,7 +61,7 @@ export interface SampleEntry {
     end?: number;
 }
 
-/** Raw unsigned 8-bit samples (MK2 DOS .u8): the DOS ports' usual rate. */
+/** Raw 8-bit samples (MK2 DOS .u8): the DOS ports' usual rate. */
 const RAW_U8_RATE = 11025;
 
 export interface SoundIndex {
@@ -348,15 +348,17 @@ export async function sampleBuffer(
             let bytes = await file.arrayBuffer();
             if (s.start !== undefined) bytes = bytes.slice(s.start, s.end);
             if (s.kind === 'u8') {
-                const raw = new Uint8Array(bytes);
+                // MK2 DOS: a 32-byte header, then signed 8-bit samples.
+                const raw = new Int8Array(
+                    bytes.byteLength > 32 ? bytes.slice(32) : bytes,
+                );
                 const buf = audioContext().createBuffer(
                     1,
                     Math.max(1, raw.length),
                     RAW_U8_RATE,
                 );
                 const ch = buf.getChannelData(0);
-                for (let i = 0; i < raw.length; i++)
-                    ch[i] = (raw[i] - 128) / 128;
+                for (let i = 0; i < raw.length; i++) ch[i] = raw[i] / 128;
                 return buf;
             }
             if (s.kind === 'aiff') return aiffToBuffer(bytes);
