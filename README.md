@@ -8,8 +8,14 @@ This repository holds code only. It contains no ROMs, art, sound or game source.
 
 ## Run
 
-MKStudio is a pnpm workspace: use pnpm, not npm (`npm i` fails on pnpm's
-`catalog:` versions). If pnpm is missing, `corepack enable` gets it.
+Fastest way, from a fresh clone, with only Node installed:
+
+```
+npm run go           # installs (with pnpm via npx), builds, serves http://localhost:4173/MKStudio/
+```
+
+Don't run `npm i`: MKStudio is a pnpm workspace and npm fails on pnpm's
+`catalog:` versions. `npm run go` needs nothing installed first. By hand:
 
 ```
 pnpm install

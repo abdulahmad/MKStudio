@@ -13,7 +13,8 @@
     "iv:format": "pnpm run --filter image-viewer format",
     "iv:preview": "pnpm run --filter image-viewer preview",
     "cli": "pnpm run -C packages/image-viewer cli",
-    "start": "node tools/serve.mjs"
+    "start": "node tools/serve.mjs",
+    "go": "node tools/go.mjs"
   },
   "keywords": [],
   "author": "",
